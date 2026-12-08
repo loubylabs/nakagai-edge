@@ -5,7 +5,9 @@ the only place a broker credential is ever written to disk. Your agent talks to
 exactly one MCP endpoint, the edge, and never sees a token. The platform never
 sees one either.
 
-Version 0.11.0 is the current release. `nakagai-edge update` installs the
+Version 0.11.1 is the current release. `setup` now tries a stored broker
+login before it trusts it, and opens the browser when the broker has ended
+that session (see "Quickstart"). `nakagai-edge update` installs the
 newest release and restarts the edge onto it, in one command you run (see
 "Quickstart"). `setup` asks nothing and ends with the
 edge running in the background as a login service that starts by itself at
@@ -117,12 +119,22 @@ platform has no login service, and neither does a session that cannot reach the
 service manager (SSH with no login session, a container or WSL with no user
 bus); there `setup` serves in the foreground.
 
+A broker token file on disk is not proof of a login: the broker ends sessions
+and the file reads the same afterwards. So when `setup` finds stored tokens it
+connects to the broker with them once before it skips the login. When the
+broker refuses them twice in a row, which is the same evidence the running
+edge needs before it reports `needs_login`, setup says the saved login has
+ended and opens the browser. No network, a timeout, or a broker that is down
+changes nothing, and `--no-login` skips the try altogether.
+
 The service starts with your `PATH` (existing absolute directories only) and
 none of your shell's other variables; nothing secret is copied into the unit.
 `setup` and `service install` print one warning per connector that needs
 something the service will not have: a bearer token or header read from an
 environment variable, a `${VAR}` reference, or a stdio command that is not an
-absolute path. On Linux, when lingering is off for your user, they also print
+absolute path. The platform connector's `NAKAGAI_AGENT_TOKEN` is not one of
+them: the edge sets it itself from its pairing at start. On Linux, when
+lingering is off for your user, they also print
 the `loginctl enable-linger` command that keeps the edge running after you log
 out and starts it at boot.
 

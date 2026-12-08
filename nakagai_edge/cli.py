@@ -369,6 +369,27 @@ def _edge_facts(state, broker: str) -> dict:
     }
 
 
+def _broker_login_ended(state, broker: str) -> bool:
+    """Try the stored broker login once, the way the daemon will. False on
+    anything but the broker refusing it: setup must never fail, or open a
+    browser, because a probe could not run."""
+    import asyncio
+    import logging
+
+    from nakagai_edge.oauth_login import login_ended
+    # The MCP SDK logs the refused connect with its whole traceback. In a
+    # terminal that reads as setup crashing, when it is the answer we asked
+    # for; the step line below says what was found.
+    previous = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)
+    try:
+        return asyncio.run(login_ended(state.root, broker))
+    except Exception:      # noqa: BLE001 (a probe is advice, never a gate)
+        return False
+    finally:
+        logging.disable(previous)
+
+
 def _cmd_connect(args) -> int:
     """Print the connection contract, and wire up any client we recognise.
 
@@ -478,8 +499,14 @@ def _cmd_setup(args) -> int:
     # exactly as on a platform with no service.
     if flags["service_supported"] and not args.no_run and not args.foreground:
         flags["service_supported"] = svc.reachable()
-    steps = {s.name: s for s in plan(code="", **flags,
-                                     **_edge_facts(state, BROKER))}
+    facts = _edge_facts(state, BROKER)
+    # A token file says a login happened once, never that the broker still
+    # honours it. Try it, so a setup that ends green has a broker that reads.
+    # Only when there is a login to judge and the owner allows a browser.
+    ended = (facts["broker_enabled"] and facts["has_broker_tokens"]
+             and flags["login"] and _broker_login_ended(state, BROKER))
+    steps = {s.name: s for s in plan(code="", **flags, **facts,
+                                     broker_login_ended=ended)}
 
     # 3. login: the browser opens when the planner says so. No prompt.
     login_step = steps["login"]

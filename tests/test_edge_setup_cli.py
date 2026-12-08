@@ -310,6 +310,61 @@ def test_setup_without_a_code_skips_pairing_and_login_when_both_are_done(
     assert "already has robinhood-trading tokens" in out
 
 
+def _paired_with_tokens(edge_root, monkeypatch):
+    from nakagai_edge.edge.state import EdgeState
+
+    state = EdgeState(edge_root)
+    state.save_agent("http://platform.test", "ag1", "nk_agent_x")
+    tokens = edge_root / "secrets" / "tokens"
+    tokens.mkdir(parents=True)
+    (tokens / "robinhood-trading.json").write_text(
+        json.dumps({"tokens": {"access_token": "x"}}))
+    monkeypatch.setattr("nakagai_edge.edge.sync.sync_once",
+                        lambda st, client: _registry(st))
+    monkeypatch.setattr("nakagai_edge.edge.client.PlatformClient.__init__",
+                        lambda self, *a, **k: None)
+
+
+def test_setup_logs_in_again_when_the_broker_ended_the_stored_login(
+        edge_root, monkeypatch, capsys):
+    """The owner's own Mac, 2026-12-07: a token file from an older edge, a
+    session the broker had ended, and a setup that said "already has tokens"
+    and finished green with a broker that read nothing."""
+    _paired_with_tokens(edge_root, monkeypatch)
+    monkeypatch.setattr("nakagai_edge.cli._broker_login_ended",
+                        lambda state, broker: True)
+    logins = []
+
+    async def fake_login(root, connector_id):
+        logins.append(connector_id)
+        return {"ok": True}
+
+    monkeypatch.setattr("nakagai_edge.oauth_login.login", fake_login)
+
+    assert edge_main(["setup", "--platform", "http://platform.test",
+                 "--no-run"]) == 0
+    assert logins == ["robinhood-trading"]
+    out = capsys.readouterr().out
+    assert "the saved robinhood-trading login has ended" in out
+    assert "already has" not in out
+
+
+def test_setup_no_login_never_tries_the_stored_login(
+        edge_root, monkeypatch, capsys):
+    """--no-login means no browser, so there is nothing a probe could lead
+    to, and a scripted setup does not dial the broker."""
+    _paired_with_tokens(edge_root, monkeypatch)
+
+    def must_not_probe(state, broker):
+        raise AssertionError("tried the stored login under --no-login")
+
+    monkeypatch.setattr("nakagai_edge.cli._broker_login_ended", must_not_probe)
+
+    assert edge_main(["setup", "--platform", "http://platform.test",
+                 "--no-run", "--no-login"]) == 0
+    assert "already has robinhood-trading tokens" in capsys.readouterr().out
+
+
 def test_setup_unpaired_without_a_code_explains_itself(edge_root, capsys):
     assert edge_main(["setup", "--platform", "http://platform.test"]) == 1
     assert "no pairing code" in capsys.readouterr().out

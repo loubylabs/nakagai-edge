@@ -20,8 +20,12 @@ class Step:
 
 def plan(*, paired: bool, code: str, synced: bool, has_broker_tokens: bool,
          broker_enabled: bool, login: bool, run_server: bool, foreground: bool,
-         service_supported: bool) -> list[Step]:
+         service_supported: bool, broker_login_ended: bool = False) -> list[Step]:
     """`login` is False only under --no-login; nothing here ever asks.
+
+    `broker_login_ended` is the result of trying the stored tokens against
+    the broker. A token file whose session the broker has ended is no login,
+    so it is planned exactly like no tokens at all.
 
     At most one of `service` and `run` runs. The service is the default: it
     serves in the background and starts by itself at login. `run` serves in
@@ -47,10 +51,12 @@ def plan(*, paired: bool, code: str, synced: bool, has_broker_tokens: bool,
 
     if not broker_enabled:
         login_step = Step("login", False, f"{BROKER} is not enabled in the registry")
-    elif has_broker_tokens:
+    elif has_broker_tokens and not broker_login_ended:
         login_step = Step("login", False, f"this edge already has {BROKER} tokens")
     elif not login:
         login_step = Step("login", False, "skipped (--no-login)")
+    elif broker_login_ended:
+        login_step = Step("login", True, f"the saved {BROKER} login has ended")
     else:
         login_step = Step("login", True, f"{BROKER} needs a one-time browser login")
 

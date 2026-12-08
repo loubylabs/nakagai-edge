@@ -81,6 +81,49 @@ class _CallbackCatcher:
         return self._result
 
 
+PROBE_TIMEOUT_S = 20.0
+
+
+async def login_ended(root: Path, connector_id: str) -> bool:
+    """Whether the stored login is one the broker no longer honours.
+
+    A token file on disk says a login happened once, never that it still
+    works: the broker ends sessions, and the file reads the same afterwards.
+    So this connects, the way the daemon will, and answers True only on the
+    daemon's own evidence: the failure a browser login fixes
+    (`hub.needs_login`), as many times in a row as the daemon needs before it
+    reports `needs_login`. One such failure can be a token endpoint's bad
+    minute. Anything else (no network, a timeout, a broker that is down) is
+    False: no login fixes those, and opening a browser for them would be a
+    guess.
+    """
+    import asyncio
+
+    from nakagai_edge.hub import (OAUTH_FAILURES_FOR_LOGIN, ConnectorHub,
+                                  needs_login)
+
+    async def connects(hub, spec) -> None:
+        async with await hub._connect(spec):
+            pass
+
+    for _ in range(OAUTH_FAILURES_FOR_LOGIN):
+        # A fresh hub each time, so the second try reloads the tokens from
+        # disk, which is what recovers from the SDK dropping them in memory.
+        hub = ConnectorHub(root)
+        try:
+            await asyncio.wait_for(connects(hub, hub.spec(connector_id)),
+                                   PROBE_TIMEOUT_S)
+            return False
+        except asyncio.CancelledError:
+            raise
+        except BaseException as e:      # anyio delivers BaseExceptionGroup
+            if isinstance(e, KeyboardInterrupt | SystemExit):
+                raise
+            if not needs_login(e):
+                return False
+    return True
+
+
 async def login(root: Path, connector_id: str) -> dict:
     """Run the browser flow and confirm it by listing the downstream's tools."""
     from mcp.client.session import ClientSession

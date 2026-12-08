@@ -233,9 +233,16 @@ def test_env_warnings_name_what_the_service_cannot_see():
                       url="https://rh.test/mcp/", auth={"mode": "oauth"}),
         ConnectorSpec(id="off", kind="mcp-stdio", role="data", command="npx",
                       enabled=False),
+        # The platform connector every synced registry carries. The runtime
+        # exports its token from agent.json at start, so the service has it.
+        ConnectorSpec(id="nakagai-mcp", kind="mcp-http", role="signals", **on,
+                      url="https://api.test/mcp/",
+                      auth={"mode": "bearer",
+                            "token_env": "NAKAGAI_AGENT_TOKEN"}),
     ]
     lines = env_warnings(specs)
     assert len(lines) == 3
+    assert not any("nakagai-mcp" in line for line in lines)
     assert "bear" in lines[0] and "BEAR_TOKEN" in lines[0]
     assert "hdr" in lines[1] and "HDR_KEY" in lines[1]
     assert "npx" in lines[2] and "NPX_KEY" in lines[2] and "not an absolute" in lines[2]
