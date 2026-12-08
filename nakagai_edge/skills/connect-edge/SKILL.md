@@ -91,7 +91,8 @@ restart it. Without one, it stops the daemon it can prove is its own and
 relaunches it detached with output appended to `~/.nakagai/edge/edge.log`.
 Either way it waits for the port to answer before reporting success, and comes
 back on whatever port the old daemon served (it takes no `--port`). The
-upgrade is `uv tool upgrade nakagai-edge && nakagai-edge restart`.
+upgrade is `nakagai-edge update`, which upgrades and then restarts; run it
+only when the owner asks.
 
 It refuses rather than guessing, and each refusal names its own remedy:
 

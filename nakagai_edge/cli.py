@@ -738,13 +738,94 @@ def _cmd_status(args) -> int:
     # something to do: an advisory on every run is a nag, and a nag is ignored.
     behind = [v for v in (server, latest) if v and _behind(running, v)]
     if behind:
+        from nakagai_edge.edge.freshness import UPDATE, UPGRADE
         newest = max(behind, key=_version_key)
+        # The durable tool has one word for both steps. Every other shape
+        # keeps its own two lines, since `update` refuses to touch them.
+        how = ([f"  run:     {UPDATE}"] if upgrade == UPGRADE
+               else [f"  upgrade: {upgrade}", f"  then:    {then}"])
         print("\n".join([
             f"\nnakagai-edge {newest} is available (you are on {running})",
-            f"  install: {install}",
-            f"  upgrade: {upgrade}",
-            f"  then:    {then}"]), file=sys.stderr)
+            f"  install: {install}", *how]), file=sys.stderr)
     return 0
+
+
+def _cmd_update(args) -> int:
+    """Install the newest release and serve it, in one word.
+
+    The owner runs this; nothing in the edge ever runs it for them. This
+    daemon is the sole holder of broker credentials, so replacing its code
+    stays a decision a person makes.
+
+    Every refusal comes before the upgrade. New code on disk with the old
+    code still serving is the state that is hardest to notice, so anything
+    that would stop the restart (the brake, a port this edge cannot claim)
+    stops the upgrade first. The restart itself is a fresh process: this one
+    has the old version imported, and a restart run from here would mix the
+    two.
+    """
+    import shutil
+    import subprocess
+
+    from nakagai_edge.edge import daemon as d
+    from nakagai_edge.edge.freshness import UPDATE, UPGRADE, latest_release
+    from nakagai_edge.edge.install_shape import detect
+    from nakagai_edge.edge.service import Service
+
+    running = package_version()
+    install, upgrade, then = detect(sys.prefix, sys.argv[0])
+    if upgrade != UPGRADE:
+        # A project venv or a pip install belongs to something else on this
+        # machine, and a uvx cache cannot be upgraded where it is.
+        print(f"refused: `{UPDATE}` upgrades the uv tool install, and this "
+              f"edge is a {install}. Upgrade it with:\n"
+              f"\n  {upgrade}\n  {then}", file=sys.stderr)
+        return 2
+
+    latest = latest_release()
+    if latest is None:
+        print("refused: the package index did not answer, so nothing was "
+              "changed. Run it again when the network is back.",
+              file=sys.stderr)
+        return 1
+    if not _behind(running, latest):
+        print(f"nakagai-edge {running} is the newest release")
+        return 0
+
+    state = EdgeState(default_root())
+    edge, reason = d.find_running(state)
+    if reason:
+        print(f"refused: {reason}", file=sys.stderr)
+        return 2
+    if edge is not None and _refused_while_armed(state, args.force, UPDATE):
+        return 3
+    svc = Service.here()
+    serving = edge is not None or (not _other_root(svc, state)
+                                   and svc.installed())
+
+    uv = shutil.which("uv")
+    if not uv:
+        print(f"refused: uv is not on PATH, so `{UPGRADE}` cannot run. "
+              "Nothing was changed.", file=sys.stderr)
+        return 2
+    rc = subprocess.run([uv, "tool", "upgrade", "nakagai-edge"]).returncode
+    if rc != 0:
+        print(f"the upgrade failed (exit {rc}); nakagai-edge {running} is "
+              "still installed and still serving", file=sys.stderr)
+        return rc
+
+    if not serving:
+        print(f"nakagai-edge {latest} is installed. no edge was running; "
+              "start it with: nakagai-edge setup")
+        return 0
+    restart = [d.relaunch_argv0(), "restart"] + (["--force"] if args.force
+                                                 else [])
+    rc = subprocess.run(restart).returncode
+    if rc != 0:
+        print(f"nakagai-edge {latest} is installed, but the restart did not "
+              f"finish, so {running} is still serving. Run: nakagai-edge "
+              "restart", file=sys.stderr)
+    return rc
 
 
 def _cmd_listen(args) -> int:
@@ -910,6 +991,14 @@ def _build_parser() -> argparse.ArgumentParser:
                            help="restart even while the brake watches an armed "
                                 "position")
     p_restart.set_defaults(func=_cmd_restart)
+
+    p_update = sub.add_parser(
+        "update", help="install the newest release (the uv tool install) and "
+                       "restart the edge onto it")
+    p_update.add_argument("--force", action="store_true",
+                          help="update even while the brake watches an armed "
+                               "position")
+    p_update.set_defaults(func=_cmd_update)
 
     p_login = sub.add_parser("login", help="one-time browser OAuth for a broker connector")
     p_login.add_argument("connector_id")
