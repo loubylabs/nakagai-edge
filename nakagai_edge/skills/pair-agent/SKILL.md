@@ -123,7 +123,7 @@ uv tool install --upgrade nakagai-edge && uv tool update-shell && "$(uv tool dir
 ```
 
 The same line upgrades an install that is already there. To upgrade later:
-`uv tool upgrade nakagai-edge && nakagai-edge restart`.
+`nakagai-edge update`. The owner runs it; never run it unasked.
 
 Do not copy a direct-mode token into `~/.nakagai/edge/agent.json`. The edge
 also needs the matching `agent_id` for signed approvals and warrants; a blank,

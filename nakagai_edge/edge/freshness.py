@@ -15,6 +15,11 @@ import httpx
 UPGRADE = "uv tool upgrade nakagai-edge"
 RESTART = "nakagai-edge restart"
 UPGRADE_LINE = f"{UPGRADE} && {RESTART}"
+# The same two steps as one word, from 0.11.0. The owner still types it: it is
+# a shorter way to decide, never a way to skip deciding. An edge older than
+# 0.11.0 has no such command, so anything that advises an edge it does not run
+# (the platform) keeps saying UPGRADE_LINE.
+UPDATE = "nakagai-edge update"
 
 _INDEX = "https://pypi.org/simple/nakagai-edge/"
 _ACCEPT = "application/vnd.pypi.simple.v1+json"
