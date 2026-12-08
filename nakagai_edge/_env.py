@@ -8,6 +8,12 @@ finds every dynamic lookup.
 
 import os
 
+# The one variable the edge supplies to itself. The synced registry's platform
+# connector names it (edge/sync.py), and the runtime exports it from agent.json
+# at start (edge/runtime.py), so it is never something the owner's shell, or a
+# login service's environment, has to carry.
+AGENT_TOKEN_ENV = "NAKAGAI_AGENT_TOKEN"
+
 
 def read_env_ref(name: str) -> str:
     return os.environ.get(name, "")

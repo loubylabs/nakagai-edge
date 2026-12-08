@@ -32,6 +32,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from nakagai_edge._env import AGENT_TOKEN_ENV
+
 LABEL = "ai.nakag.edge"
 UNIT = "nakagai-edge.service"
 THROTTLE_S = 30
@@ -142,12 +144,15 @@ def env_warnings(specs: Iterable) -> list[str]:
     for spec in specs:
         if not spec.enabled:
             continue
-        needs: list[str] = []
+        names: list[str] = []
         if spec.auth.token_env:
-            needs.append(f"${spec.auth.token_env}")
-        needs += [f"${name}" for name in spec.auth.headers.values()]
+            names.append(spec.auth.token_env)
+        names += spec.auth.headers.values()
         for value in [*spec.env.values(), *spec.args, spec.url or ""]:
-            needs += [f"${m}" for m in _ENV_REF.findall(value)]
+            names += _ENV_REF.findall(value)
+        # The runtime exports the agent token itself at start, service or
+        # not. Warning about it told every owner their working setup failed.
+        needs = [f"${name}" for name in names if name != AGENT_TOKEN_ENV]
         command = ""
         if spec.command and not os.path.isabs(spec.command):
             command = f"command {spec.command!r} is not an absolute path"

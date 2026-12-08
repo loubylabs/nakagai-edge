@@ -81,6 +81,19 @@ def no_real_service_manager(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(install_shape, "_uv_cache_dir", lambda: "")
 
 
+@pytest.fixture(autouse=True)
+def no_real_broker_probe(monkeypatch):
+    """No test may dial a real broker to try a stored login.
+
+    `setup` now tries the tokens it finds before it calls them a login. By
+    default that answers "still good", so every setup test keeps its meaning;
+    a test about an ended login sets its own answer. The probe itself
+    (`oauth_login.login_ended`) is tested with a fake connect.
+    """
+    monkeypatch.setattr("nakagai_edge.cli._broker_login_ended",
+                        lambda state, broker: False)
+
+
 def pytest_sessionfinish(session, exitstatus):
     """Drop only the sentinel-protected database resources this run created."""
     global _runtime

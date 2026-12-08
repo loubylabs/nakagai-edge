@@ -19,6 +19,7 @@ from typing import Annotated, Any
 
 import httpx
 
+from nakagai_edge._env import AGENT_TOKEN_ENV
 from nakagai_edge.capability import CAPABILITIES, CapabilityError, extract, resolve
 from nakagai_edge.mcp_schema import SchemaInliningError, inline_local_refs
 from nakagai_edge.edge.audit import EdgeAudit
@@ -94,7 +95,7 @@ def build_hub(state: EdgeState, client: PlatformClient):
                          "--platform <url>` first")
     # The synced registry's nakagai-mcp entry names this env var; exporting it
     # here keeps auth.py's env-indirection contract without a new auth mode.
-    os.environ["NAKAGAI_AGENT_TOKEN"] = agent["token"]
+    os.environ[AGENT_TOKEN_ENV] = agent["token"]
     account_key = agent.get("agent_id")
     if not isinstance(account_key, str) or not account_key.strip():
         raise SystemExit("paired edge identity is missing its agent_id")

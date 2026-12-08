@@ -86,6 +86,22 @@ def needs_login(e: BaseException) -> bool:
     return False
 
 
+def login_marked_ended(root: Path, connector_id: str) -> bool:
+    """The daemon's remembered verdict on a stored login, read off disk.
+
+    True when a daemon tripped the two-failure rule for this connector and no
+    `nakagai-edge login` has happened since. This is what another process
+    (setup) reads in place of trying the tokens itself while a daemon holds
+    them.
+    """
+    from nakagai_edge.auth import login_at
+    marked_at = ConnectorHub(root)._read_login_failed_mark(connector_id)
+    if marked_at is None:
+        return False
+    logged_in = login_at(root, connector_id)
+    return logged_in is None or logged_in <= marked_at
+
+
 class TolerantClientSession(ClientSession):
     """A session that refuses a broker's bad data, not its bad bookkeeping.
 
