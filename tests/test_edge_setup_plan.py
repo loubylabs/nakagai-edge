@@ -17,6 +17,22 @@ def _named(steps):
     return {s.name: s for s in steps}
 
 
+def test_tokens_the_broker_no_longer_honours_are_not_a_login():
+    """A token file reads the same after the broker ends the session. Setup
+    that skipped the login then ended green with a broker that read nothing."""
+    steps = _named(plan(**{**BASE, "has_broker_tokens": True,
+                           "broker_login_ended": True}))
+    assert steps["login"].run
+    assert "has ended" in steps["login"].reason
+
+
+def test_an_ended_login_under_no_login_is_skipped_and_said_so():
+    steps = _named(plan(**{**BASE, "has_broker_tokens": True, "login": False,
+                           "broker_login_ended": True}))
+    assert not steps["login"].run
+    assert steps["login"].reason == "skipped (--no-login)"
+
+
 def test_fresh_edge_runs_everything_and_hands_the_edge_to_the_service():
     steps = plan(**BASE)
     assert [s.name for s in steps] == ["pair", "sync", "login", "service", "run"]

@@ -14,6 +14,7 @@ import time
 import httpx
 import yaml
 
+from nakagai_edge._env import AGENT_TOKEN_ENV
 from nakagai_edge.edge.client import EdgeClientError, PlatformClient
 from nakagai_edge.edge.state import EdgeState
 
@@ -90,7 +91,7 @@ def _edge_connectors_doc(state: EdgeState, connectors_doc: dict) -> dict:
                 # proxy, which makes httpx drop the Authorization header
                 # (insecure-origin redirect) and every call 401.
                 entry["url"] = f"{platform_url}/mcp/"
-                entry["auth"] = {"mode": "bearer", "token_env": "NAKAGAI_AGENT_TOKEN"}
+                entry["auth"] = {"mode": "bearer", "token_env": AGENT_TOKEN_ENV}
                 changed = True
             new_entries.append(entry)
         if not changed:
