@@ -121,14 +121,18 @@ bus); there `setup` serves in the foreground.
 
 A broker token file on disk is not proof of a login: the broker ends sessions
 and the file reads the same afterwards. So when `setup` finds stored tokens it
-checks them before it skips the login. With an edge already running it asks
-that edge, which has tried them: its remembered `needs_login` is the answer,
-and setup never refreshes tokens underneath a running edge. With nothing
-running, setup connects to the broker with them itself, and two refusals a
-few seconds apart are an ended login. Then it says the saved login has ended,
-opens the browser, and restarts a running edge onto the new login. No
-network or a timeout changes nothing, and `--no-login` skips the check
-altogether.
+checks them before it skips the login. With an edge already running, or a
+login service loaded for it, setup asks that edge, which has tried them: its
+remembered `needs_login` is the answer, and setup makes no connect of its own,
+so it does not refresh tokens underneath an edge that holds them. That answer
+lags: the edge needs two refusals before it remembers one, which can take a
+few minutes after it starts. With nothing running and no service, setup
+connects to the broker with the tokens itself, and two refusals a few seconds
+apart are an ended login. Then it says the saved login has ended, opens the
+browser, and restarts the login service onto the new login (while the brake
+watches an open position that restart needs `--force`; the running edge reads
+the new login on its next connect either way). No network or a timeout
+changes nothing, and `--no-login` skips the check altogether.
 
 The service starts with your `PATH` (existing absolute directories only) and
 none of your shell's other variables; nothing secret is copied into the unit.

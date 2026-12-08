@@ -388,8 +388,15 @@ def _broker_login_ended(state, broker: str) -> bool:
     from nakagai_edge.hub import login_marked_ended
     from nakagai_edge.oauth_login import login_ended
 
+    from nakagai_edge.edge.service import Service
+
     edge, reason = d.find_running(state)
-    if edge is not None or reason:
+    # A loaded login service counts as an edge even with nothing on the port:
+    # the manager may be about to relaunch it (its throttle, or a start at
+    # login), and the daemon dials the broker before its port answers.
+    svc = Service.here()
+    managed = not _other_root(svc, state) and svc.installed()
+    if edge is not None or reason or managed:
         return login_marked_ended(state.root, broker)
     # The MCP SDK logs the refused connect with its whole traceback. In a
     # terminal that reads as setup crashing, when it is the answer we asked

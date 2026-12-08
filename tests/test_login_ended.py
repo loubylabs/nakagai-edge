@@ -122,19 +122,27 @@ def _serving(monkeypatch, edge=object(), reason=""):
                         lambda state: (edge, reason))
 
 
-def _must_not_probe(monkeypatch):
-    async def boom(root, connector_id):
-        raise AssertionError("tried the tokens underneath a running edge")
-    monkeypatch.setattr(oauth_login, "login_ended", boom)
+@pytest.fixture
+def probes(monkeypatch):
+    """Every try of the tokens setup makes itself. A list, asserted on: the
+    wrapper swallows any exception a probe raises, so a probe that only
+    raised would pass every "must not probe" test."""
+    made = []
+
+    async def recorded(root, connector_id):
+        made.append(connector_id)
+        return True
+
+    monkeypatch.setattr(oauth_login, "login_ended", recorded)
+    return made
 
 
-def test_a_running_edge_is_asked_never_raced(root, monkeypatch):
+def test_a_running_edge_is_asked_never_raced(root, monkeypatch, probes):
     """A second client refreshing the tokens under a running daemon can cost
     it a call, or the login itself where a broker revokes a reused refresh
     token. The daemon has tried them already; its mark is the answer."""
     from nakagai_edge.edge.state import EdgeState
     _serving(monkeypatch)
-    _must_not_probe(monkeypatch)
     _login_file(root, login_at=100.0)
 
     assert real_broker_login_ended(EdgeState(root), "rh") is False
@@ -144,23 +152,44 @@ def test_a_running_edge_is_asked_never_raced(root, monkeypatch):
     # and the login is new all the same.
     _login_file(root, login_at=300.0)
     assert real_broker_login_ended(EdgeState(root), "rh") is False
+    assert probes == []
 
 
-def test_a_mark_with_no_login_on_record_is_an_ended_login(root, monkeypatch):
+def test_a_mark_with_no_login_on_record_is_an_ended_login(
+        root, monkeypatch, probes):
     """A 0.9.0 token file carries no login time."""
     from nakagai_edge.edge.state import EdgeState
     _serving(monkeypatch)
-    _must_not_probe(monkeypatch)
     _login_file(root)
     _mark(root, at=200.0)
     assert real_broker_login_ended(EdgeState(root), "rh") is True
+    assert probes == []
 
 
-def test_a_port_it_cannot_claim_is_treated_as_a_running_edge(root, monkeypatch):
+def test_a_port_it_cannot_claim_is_treated_as_a_running_edge(
+        root, monkeypatch, probes):
     from nakagai_edge.edge.state import EdgeState
     _serving(monkeypatch, edge=None, reason="something is serving")
-    _must_not_probe(monkeypatch)
     assert real_broker_login_ended(EdgeState(root), "rh") is False
+    assert probes == []
+
+
+def test_a_loaded_login_service_with_nothing_on_the_port_is_not_raced(
+        root, monkeypatch, probes):
+    """The manager may be about to relaunch it, and the daemon dials the
+    broker before its port answers."""
+    from types import SimpleNamespace
+
+    from nakagai_edge.edge import service
+    from nakagai_edge.edge.state import EdgeState
+    _serving(monkeypatch, edge=None)
+    svc = SimpleNamespace(
+        installed=lambda: True,
+        installed_config=lambda: {"argv0": "/x", "port": 8330,
+                                  "root": str(root.absolute())})
+    monkeypatch.setattr(service.Service, "here", classmethod(lambda cls: svc))
+    assert real_broker_login_ended(EdgeState(root), "rh") is False
+    assert probes == []
 
 
 def test_with_nothing_serving_setup_tries_the_tokens_itself(root, monkeypatch):
