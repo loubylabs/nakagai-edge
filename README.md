@@ -5,7 +5,9 @@ the only place a broker credential is ever written to disk. Your agent talks to
 exactly one MCP endpoint, the edge, and never sees a token. The platform never
 sees one either.
 
-Version 0.10.0 is the current release. `setup` asks nothing and ends with the
+Version 0.11.0 is the current release. `nakagai-edge update` installs the
+newest release and restarts the edge onto it, in one command you run (see
+"Quickstart"). `setup` asks nothing and ends with the
 edge running in the background as a login service that starts by itself at
 login (see "Quickstart"), and each connector report says whether the broker
 needs a login again (`auth_state`, see "Connector report"). It reports each
@@ -181,6 +183,30 @@ hand. The stop is SIGTERM and only SIGTERM; a process holding your broker
 credentials is not something a convenience command escalates on.
 
 To upgrade:
+
+```bash
+nakagai-edge update
+```
+
+It asks the package index for the newest release, runs
+`uv tool upgrade nakagai-edge`, and then runs `nakagai-edge restart` from the
+new code. You start it; the edge never starts it for you. It refuses before
+it changes anything: when the index does not answer, while the brake is
+watching an open position (`--force` overrides), when something is on the port
+that this edge cannot prove is its own, and on any install that is not the
+`uv tool` one, where it prints that install's own lines instead. With no edge
+running and no login service, it upgrades and starts nothing.
+
+It reports success only on proof. After `uv` finishes it asks the install
+what version it is now, and restarts nothing when that is still old (an
+install pinned to a version does this). After the restart it reads the version
+of the edge that came back, and says so when that is not the new one, which
+is what a login service written from another install looks like. A daemon
+that is older than an install you already upgraded by hand is restarted
+rather than called current.
+
+An edge on 0.10.0 or earlier has no `update` command. Run the two steps
+yourself once, and `update` is there from then on:
 
 ```bash
 uv tool upgrade nakagai-edge && nakagai-edge restart
@@ -711,8 +737,8 @@ that order. A connector declaring no `list_closed_trades` is skipped.
   means `latest_version: null`, which is why that key is null rather than empty
   when the index says nothing: "you are current" and "nobody answered" must not
   look the same. On the quickstart's `uv tool` install the upgrade is
-  `uv tool upgrade nakagai-edge && nakagai-edge restart`, and the restart goes
-  through the login service when it is installed.
+  `nakagai-edge update`, which you run, and its restart goes through the login
+  service when it is installed.
 
 ## Development
 

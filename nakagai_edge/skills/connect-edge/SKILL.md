@@ -39,7 +39,8 @@ nakagai-edge status
 - `version`, `server_version` (what the platform ships) and `latest_version`
   (what is on PyPI, and `null`, only ever `null`, when the index did not
   answer) are the version picture. `upgrade` is the line for the install shape
-  detected here, printed beside `install` so a wrong guess is visible.
+  detected here (`nakagai-edge update` on the uv tool install, which upgrades
+  and restarts), printed beside `install` so a wrong guess is visible.
 - `service` is `installed` when the edge runs as a login service (it starts by
   itself at login), `not installed`, or `unsupported` on a platform with none.
 
@@ -91,7 +92,8 @@ restart it. Without one, it stops the daemon it can prove is its own and
 relaunches it detached with output appended to `~/.nakagai/edge/edge.log`.
 Either way it waits for the port to answer before reporting success, and comes
 back on whatever port the old daemon served (it takes no `--port`). The
-upgrade is `uv tool upgrade nakagai-edge && nakagai-edge restart`.
+upgrade is `nakagai-edge update`, which upgrades and then restarts; run it
+only when the owner asks.
 
 It refuses rather than guessing, and each refusal names its own remedy:
 
