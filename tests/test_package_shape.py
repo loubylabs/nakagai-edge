@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 
-def test_edge_release_version_is_0100():
+def test_the_release_version_agrees_everywhere():
     import tomllib
     from pathlib import Path
 

@@ -673,7 +673,7 @@ def _behind(current: str, other: str) -> bool:
 
 def _cmd_status(args) -> int:
     from nakagai_edge.edge.daemon import find_running
-    from nakagai_edge.edge.freshness import latest_release
+    from nakagai_edge.edge.freshness import UPDATE, UPGRADE, latest_release
     from nakagai_edge.edge.install_shape import detect
     from nakagai_edge.edge.service import Service
     from nakagai_edge.edge.state import EdgeState, default_root
@@ -702,7 +702,9 @@ def _cmd_status(args) -> int:
            # Null, and only null, when the index said nothing.
            "latest_version": latest,
            "install": install,
-           "upgrade": upgrade,
+           # The one word on the durable tool, where `update` does both steps.
+           # The bare uv line here would be an upgrade with no restart.
+           "upgrade": UPDATE if upgrade == UPGRADE else upgrade,
            # `note` carries find_running's reason verbatim, so `status` and
            # `restart` tell one story. Without it status prints
            # `running: false` while restart refuses saying something IS on the
@@ -738,7 +740,6 @@ def _cmd_status(args) -> int:
     # something to do: an advisory on every run is a nag, and a nag is ignored.
     behind = [v for v in (server, latest) if v and _behind(running, v)]
     if behind:
-        from nakagai_edge.edge.freshness import UPDATE, UPGRADE
         newest = max(behind, key=_version_key)
         # The durable tool has one word for both steps. Every other shape
         # keeps its own two lines, since `update` refuses to touch them.
@@ -778,7 +779,7 @@ def _cmd_update(args) -> int:
         # A project venv or a pip install belongs to something else on this
         # machine, and a uvx cache cannot be upgraded where it is.
         print(f"refused: `{UPDATE}` upgrades the uv tool install, and this "
-              f"edge is a {install}. Upgrade it with:\n"
+              f"edge is: {install}. Upgrade it with:\n"
               f"\n  {upgrade}\n  {then}", file=sys.stderr)
         return 2
 
@@ -788,44 +789,81 @@ def _cmd_update(args) -> int:
               "changed. Run it again when the network is back.",
               file=sys.stderr)
         return 1
-    if not _behind(running, latest):
-        print(f"nakagai-edge {running} is the newest release")
-        return 0
-
     state = EdgeState(default_root())
     edge, reason = d.find_running(state)
+    install_behind = _behind(running, latest)
+    # A tool upgraded by hand leaves the old daemon serving. The install
+    # reads as current then, and only the daemon's own version says otherwise.
+    daemon_behind = edge is not None and _behind(edge.version, latest)
+    if not install_behind and not daemon_behind:
+        print(f"nakagai-edge {running} is the newest release")
+        return 0
     if reason:
         print(f"refused: {reason}", file=sys.stderr)
         return 2
     if edge is not None and _refused_while_armed(state, args.force, UPDATE):
         return 3
     svc = Service.here()
-    serving = edge is not None or (not _other_root(svc, state)
-                                   and svc.installed())
+    other_root = _other_root(svc, state)
+    serving = edge is not None or (not other_root and svc.installed())
+    argv0 = d.relaunch_argv0()
 
-    uv = shutil.which("uv")
-    if not uv:
-        print(f"refused: uv is not on PATH, so `{UPGRADE}` cannot run. "
-              "Nothing was changed.", file=sys.stderr)
-        return 2
-    rc = subprocess.run([uv, "tool", "upgrade", "nakagai-edge"]).returncode
-    if rc != 0:
-        print(f"the upgrade failed (exit {rc}); nakagai-edge {running} is "
-              "still installed and still serving", file=sys.stderr)
-        return rc
+    if install_behind:
+        uv = shutil.which("uv")
+        if not uv:
+            print(f"refused: uv is not on PATH, so `{UPGRADE}` cannot run. "
+                  "Nothing was changed.", file=sys.stderr)
+            return 2
+        rc = subprocess.run([uv, "tool", "upgrade", "nakagai-edge"]).returncode
+        if rc != 0:
+            print(f"the upgrade failed (exit {rc}); nakagai-edge {running} is "
+                  "still installed", file=sys.stderr)
+            return rc
+        # uv exits 0 when it upgraded nothing (an install pinned to a
+        # version, a uv that manages another tool directory). Ask the install
+        # itself, in a fresh process, what it is now.
+        try:
+            now = subprocess.run([argv0, "--version"], capture_output=True,
+                                 text=True, timeout=30).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            now = ""
+        if _behind(now, latest):
+            print(f"uv finished, but this install is at {now or running}, not "
+                  f"{latest}, so nothing was restarted. An install pinned to "
+                  "a version does this; move it with:\n"
+                  "\n  uv tool install --upgrade nakagai-edge", file=sys.stderr)
+            return 1
 
+    if other_root and svc.installed():
+        # One install can serve two roots. This command restarts this root's
+        # edge only, and says so rather than leaving the other one unnamed.
+        print(f"note: {other_root}; restart that edge too", file=sys.stderr)
     if not serving:
         print(f"nakagai-edge {latest} is installed. no edge was running; "
               "start it with: nakagai-edge setup")
         return 0
-    restart = [d.relaunch_argv0(), "restart"] + (["--force"] if args.force
-                                                 else [])
+    restart = [argv0, "restart"] + (["--force"] if args.force else [])
     rc = subprocess.run(restart).returncode
     if rc != 0:
         print(f"nakagai-edge {latest} is installed, but the restart did not "
-              f"finish, so {running} is still serving. Run: nakagai-edge "
-              "restart", file=sys.stderr)
-    return rc
+              "finish, so the old code is still serving. The lines above say "
+              "why and what to run.", file=sys.stderr)
+        return rc
+    # The proof. A login service written from another install relaunches that
+    # install, and a restart that reports success says nothing about which
+    # code came back.
+    back, _ = d.find_running(state)
+    if back is None or _behind(back.version, latest):
+        unit = (svc.installed_config() or {}).get("argv0", "")
+        print(f"the edge restarted, but it runs "
+              f"{back.version if back else 'nothing we can see'}, not "
+              f"{latest}." + (f" The login service starts {unit}, not "
+                              f"{argv0}." if unit and unit != argv0 else "")
+              + " Point it at this install with: nakagai-edge service install",
+              file=sys.stderr)
+        return 1
+    print(f"nakagai-edge {latest} is serving")
+    return 0
 
 
 def _cmd_listen(args) -> int:

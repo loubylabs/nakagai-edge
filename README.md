@@ -197,6 +197,14 @@ that this edge cannot prove is its own, and on any install that is not the
 `uv tool` one, where it prints that install's own lines instead. With no edge
 running and no login service, it upgrades and starts nothing.
 
+It reports success only on proof. After `uv` finishes it asks the install
+what version it is now, and restarts nothing when that is still old (an
+install pinned to a version does this). After the restart it reads the version
+of the edge that came back, and says so when that is not the new one, which
+is what a login service written from another install looks like. A daemon
+that is older than an install you already upgraded by hand is restarted
+rather than called current.
+
 An edge on 0.10.0 or earlier has no `update` command. Run the two steps
 yourself once, and `update` is there from then on:
 

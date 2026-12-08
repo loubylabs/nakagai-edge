@@ -39,7 +39,8 @@ nakagai-edge status
 - `version`, `server_version` (what the platform ships) and `latest_version`
   (what is on PyPI, and `null`, only ever `null`, when the index did not
   answer) are the version picture. `upgrade` is the line for the install shape
-  detected here, printed beside `install` so a wrong guess is visible.
+  detected here (`nakagai-edge update` on the uv tool install, which upgrades
+  and restarts), printed beside `install` so a wrong guess is visible.
 - `service` is `installed` when the edge runs as a login service (it starts by
   itself at login), `not installed`, or `unsupported` on a platform with none.
 
