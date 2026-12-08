@@ -5,7 +5,7 @@ the only place a broker credential is ever written to disk. Your agent talks to
 exactly one MCP endpoint, the edge, and never sees a token. The platform never
 sees one either.
 
-Version 0.11.1 is the current release. `setup` now tries a stored broker
+Version 0.11.1 is the current release. `setup` now checks a stored broker
 login before it trusts it, and opens the browser when the broker has ended
 that session (see "Quickstart"). `nakagai-edge update` installs the
 newest release and restarts the edge onto it, in one command you run (see
@@ -121,11 +121,14 @@ bus); there `setup` serves in the foreground.
 
 A broker token file on disk is not proof of a login: the broker ends sessions
 and the file reads the same afterwards. So when `setup` finds stored tokens it
-connects to the broker with them once before it skips the login. When the
-broker refuses them twice in a row, which is the same evidence the running
-edge needs before it reports `needs_login`, setup says the saved login has
-ended and opens the browser. No network, a timeout, or a broker that is down
-changes nothing, and `--no-login` skips the try altogether.
+checks them before it skips the login. With an edge already running it asks
+that edge, which has tried them: its remembered `needs_login` is the answer,
+and setup never refreshes tokens underneath a running edge. With nothing
+running, setup connects to the broker with them itself, and two refusals a
+few seconds apart are an ended login. Then it says the saved login has ended,
+opens the browser, and restarts a running edge onto the new login. No
+network or a timeout changes nothing, and `--no-login` skips the check
+altogether.
 
 The service starts with your `PATH` (existing absolute directories only) and
 none of your shell's other variables; nothing secret is copied into the unit.

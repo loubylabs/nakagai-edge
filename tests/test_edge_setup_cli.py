@@ -652,6 +652,29 @@ def test_setup_leaves_a_healthy_service_alone(
     assert _acts(calls) == []
 
 
+def test_setup_restarts_a_healthy_service_after_a_fresh_login(
+        edge_root, tmp_path, monkeypatch, capsys):
+    """The daemon that was up through the login still holds the ended
+    session's tokens in memory. Left alone it fails a call before it reloads."""
+    import nakagai_edge.edge.daemon as d
+    _, _, calls = _service_daemon(edge_root, tmp_path, monkeypatch)
+    _must_not_serve_here(monkeypatch)
+    monkeypatch.setattr(d, "wait_until_serving", lambda port, **kw: True)
+    monkeypatch.setattr("nakagai_edge.cli._broker_login_ended",
+                        lambda state, broker: True)
+
+    async def fake_login(root, connector_id):
+        return {"ok": True}
+
+    monkeypatch.setattr("nakagai_edge.oauth_login.login", fake_login)
+
+    assert edge_main(["setup", "--platform", "http://platform.test"]) == 0
+    out = capsys.readouterr().out
+    assert "login has ended" in out
+    assert "already running" not in out
+    assert ["launchctl", "bootstrap"] in _acts(calls)
+
+
 @pytest.mark.parametrize("why", ["older than the pairing", "older code",
                                  "a record without a version"])
 def test_setup_restarts_a_service_daemon_that_is_not_current(

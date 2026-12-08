@@ -6,6 +6,7 @@ else is False, because setup opens a browser on True.
 """
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 
 import pytest
@@ -16,6 +17,16 @@ from nakagai_edge import oauth_login
 from nakagai_edge.hub import ConnectorHub
 
 DEAD = OAuthFlowError("No redirect handler provided for authorization code grant")
+
+
+# Bound at import, before conftest's autouse fixture swaps the name out, so
+# the wrapper setup really calls is the thing under test below.
+from nakagai_edge.cli import _broker_login_ended as real_broker_login_ended  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def no_pause(monkeypatch):
+    monkeypatch.setattr(oauth_login, "PROBE_PAUSE_S", 0)
 
 
 @pytest.fixture
@@ -87,3 +98,89 @@ def test_a_broker_that_hangs_is_not_an_ended_login(root, monkeypatch):
 
 def test_a_connector_the_registry_lacks_is_not_an_ended_login(root):
     assert asyncio.run(oauth_login.login_ended(root, "gone")) is False
+
+
+# ---- what setup calls: ask a running edge, try only with nothing serving ---
+
+def _mark(root, at):
+    tokens = root / "secrets" / "tokens"
+    tokens.mkdir(parents=True, exist_ok=True)
+    (tokens / "rh.login-failed.json").write_text(json.dumps({"at": at}))
+
+
+def _login_file(root, login_at=None):
+    tokens = root / "secrets" / "tokens"
+    tokens.mkdir(parents=True, exist_ok=True)
+    doc = {"tokens": {"access_token": "x"}}
+    if login_at is not None:
+        doc["login_at"] = login_at
+    (tokens / "rh.json").write_text(json.dumps(doc))
+
+
+def _serving(monkeypatch, edge=object(), reason=""):
+    monkeypatch.setattr("nakagai_edge.edge.daemon.find_running",
+                        lambda state: (edge, reason))
+
+
+def _must_not_probe(monkeypatch):
+    async def boom(root, connector_id):
+        raise AssertionError("tried the tokens underneath a running edge")
+    monkeypatch.setattr(oauth_login, "login_ended", boom)
+
+
+def test_a_running_edge_is_asked_never_raced(root, monkeypatch):
+    """A second client refreshing the tokens under a running daemon can cost
+    it a call, or the login itself where a broker revokes a reused refresh
+    token. The daemon has tried them already; its mark is the answer."""
+    from nakagai_edge.edge.state import EdgeState
+    _serving(monkeypatch)
+    _must_not_probe(monkeypatch)
+    _login_file(root, login_at=100.0)
+
+    assert real_broker_login_ended(EdgeState(root), "rh") is False
+    _mark(root, at=200.0)
+    assert real_broker_login_ended(EdgeState(root), "rh") is True
+    # `nakagai-edge login` since the mark: the daemon has not cleared it yet,
+    # and the login is new all the same.
+    _login_file(root, login_at=300.0)
+    assert real_broker_login_ended(EdgeState(root), "rh") is False
+
+
+def test_a_mark_with_no_login_on_record_is_an_ended_login(root, monkeypatch):
+    """A 0.9.0 token file carries no login time."""
+    from nakagai_edge.edge.state import EdgeState
+    _serving(monkeypatch)
+    _must_not_probe(monkeypatch)
+    _login_file(root)
+    _mark(root, at=200.0)
+    assert real_broker_login_ended(EdgeState(root), "rh") is True
+
+
+def test_a_port_it_cannot_claim_is_treated_as_a_running_edge(root, monkeypatch):
+    from nakagai_edge.edge.state import EdgeState
+    _serving(monkeypatch, edge=None, reason="something is serving")
+    _must_not_probe(monkeypatch)
+    assert real_broker_login_ended(EdgeState(root), "rh") is False
+
+
+def test_with_nothing_serving_setup_tries_the_tokens_itself(root, monkeypatch):
+    from nakagai_edge.edge.state import EdgeState
+    _serving(monkeypatch, edge=None)
+    _connects(monkeypatch, [DEAD, DEAD])
+    assert real_broker_login_ended(EdgeState(root), "rh") is True
+
+
+def test_a_probe_that_breaks_is_no_verdict_and_logging_comes_back(
+        root, monkeypatch):
+    import logging
+
+    from nakagai_edge.edge.state import EdgeState
+    _serving(monkeypatch, edge=None)
+
+    async def boom(root, connector_id):
+        raise RuntimeError("the probe itself broke")
+
+    monkeypatch.setattr(oauth_login, "login_ended", boom)
+    before = logging.root.manager.disable
+    assert real_broker_login_ended(EdgeState(root), "rh") is False
+    assert logging.root.manager.disable == before

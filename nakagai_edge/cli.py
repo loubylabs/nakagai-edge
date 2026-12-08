@@ -370,13 +370,27 @@ def _edge_facts(state, broker: str) -> dict:
 
 
 def _broker_login_ended(state, broker: str) -> bool:
-    """Try the stored broker login once, the way the daemon will. False on
-    anything but the broker refusing it: setup must never fail, or open a
-    browser, because a probe could not run."""
+    """Whether the stored broker login is one the broker no longer honours.
+
+    A running edge is asked, never raced. It holds these tokens in memory,
+    and a second client refreshing them underneath it can cost it a call, or
+    the whole login where a broker revokes a reused refresh token. It has
+    already tried them, so its remembered verdict (the login-failed mark) is
+    the answer. Only with nothing serving does setup try the tokens itself.
+
+    False on anything but the broker refusing the login: setup must never
+    fail, or open a browser, because a probe could not run.
+    """
     import asyncio
     import logging
 
+    from nakagai_edge.edge import daemon as d
+    from nakagai_edge.hub import login_marked_ended
     from nakagai_edge.oauth_login import login_ended
+
+    edge, reason = d.find_running(state)
+    if edge is not None or reason:
+        return login_marked_ended(state.root, broker)
     # The MCP SDK logs the refused connect with its whole traceback. In a
     # terminal that reads as setup crashing, when it is the answer we asked
     # for; the step line below says what was found.
@@ -540,8 +554,12 @@ def _cmd_setup(args) -> int:
         # pairing (a re-pair) or runs older code (an upgrade) is restarted.
         wanted = {"argv0": d.relaunch_argv0(), "port": args.port,
                   "root": str(Path(state.root).absolute())}
+        # A daemon that was up through a fresh login still holds the old
+        # session's tokens in memory, so it is restarted onto the new ones
+        # rather than left to fail a call first.
         if (svc.installed_config() == wanted and svc.installed()
-                and svc.running() and d.is_current(state, svc.pid())):
+                and svc.running() and d.is_current(state, svc.pid())
+                and not login_step.run):
             print("  -  service    already running")
             return 0
         print(f"  .  service    {service_step.reason}")
