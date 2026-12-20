@@ -11,8 +11,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 EXPECTED = {"connect-edge", "pair-agent", "verify-edge",
-            "daily-brief", "check-the-evidence",
-            "nakagai-chat", "verify"}
+            "daily-brief", "nakagai-chat", "verify"}
 
 
 @pytest.fixture(scope="module")

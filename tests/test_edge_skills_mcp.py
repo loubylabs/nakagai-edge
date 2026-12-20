@@ -54,9 +54,8 @@ def edge_mcp(tmp_path):
                            Brake(state, hub, client, audit))
 
 
-def test_list_skills_returns_the_canonical_seven():
+def test_list_skills_returns_the_canonical_six():
     assert skills.list_skills() == [
-        "check-the-evidence",
         "connect-edge",
         "daily-brief",
         "nakagai-chat",

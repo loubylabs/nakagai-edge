@@ -48,7 +48,7 @@ def test_an_unreadable_target_does_not_abort_the_install(tmp_path):
     report = install_skills(dest, manifest=manifest)
 
     assert "daily-brief" in report.skipped_modified
-    assert "check-the-evidence" in report.unchanged, "the install stopped early"
+    assert "connect-edge" in report.unchanged, "the install stopped early"
     assert (dest / "daily-brief" / "SKILL.md").read_bytes().startswith(b"\xff\xfe")
 
 
@@ -75,6 +75,37 @@ def test_a_skill_no_longer_shipped_is_retired_unless_edited(tmp_path):
     assert (dest / "mine" / "SKILL.md").read_text() == "MY OWN VERSION"
     assert "halt" not in json.loads(manifest.read_text())
     assert "1 retired" in report.summary()
+
+
+def test_check_the_evidence_is_retired_unless_edited(tmp_path):
+    """0.11.2 dropped `check-the-evidence`, which told agents to call the
+    removed `get_runs` tool. The installed copy goes; a tuned copy stays."""
+    dest, manifest = tmp_path / "skills", tmp_path / "manifest.json"
+    install_skills(dest, manifest=manifest)
+    skill = dest / "check-the-evidence" / "SKILL.md"
+    skill.parent.mkdir()
+    skill.write_text("old evidence skill")
+    recorded = json.loads(manifest.read_text())
+    recorded["check-the-evidence"] = _digest("old evidence skill")
+    manifest.write_text(json.dumps(recorded))
+
+    report = install_skills(dest, manifest=manifest)
+
+    assert report.removed == ["check-the-evidence"]
+    assert not skill.parent.exists()
+
+    skill.parent.mkdir()
+    skill.write_text("old evidence skill")
+    recorded = json.loads(manifest.read_text())
+    recorded["check-the-evidence"] = _digest("old evidence skill")
+    manifest.write_text(json.dumps(recorded))
+    skill.write_text("MY OWN VERSION")
+
+    report = install_skills(dest, manifest=manifest)
+
+    assert report.removed == []
+    assert "check-the-evidence" in report.skipped_modified
+    assert skill.read_text() == "MY OWN VERSION"
 
 
 def test_install_is_a_copy_not_a_reference(tmp_path):

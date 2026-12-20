@@ -5,7 +5,10 @@ the only place a broker credential is ever written to disk. Your agent talks to
 exactly one MCP endpoint, the edge, and never sees a token. The platform never
 sees one either.
 
-Version 0.11.1 is the current release. `setup` now checks a stored broker
+Version 0.11.2 is the current release. It retires the `check-the-evidence`
+skill, which named a tool that is gone; `connect` removes the installed copy
+unless you edited it, and the research skills now live in the public pack
+`loubylabs/nakagai-skills` (see "Skills"). `setup` checks a stored broker
 login before it trusts it, and opens the browser when the broker has ended
 that session (see "Quickstart"). `nakagai-edge update` installs the
 newest release and restarts the edge onto it, in one command you run (see
@@ -269,7 +272,7 @@ nakagai-edge connect
 The one client recognized today is Claude Code, detected by `claude` being on
 your PATH. It gets an MCP entry added with
 `claude mcp add --scope user nakagai --transport http <url>`, at user scope
-because a project-scoped entry needs a per-project approval, and the seven skills
+because a project-scoped entry needs a per-project approval, and the six skills
 below are copied into `~/.claude/skills/`. A client that is not detected is not
 an obstacle: the snippet below is the whole contract.
 
@@ -323,7 +326,7 @@ because a name that fails legibly beats a set of tools that silently vanish.
 
 ## Skills
 
-Seven skills ship inside the wheel:
+Six skills ship inside the wheel:
 
 - **`connect-edge`**: connect a local edge to a hosted platform, and diagnose
   the known failure modes.
@@ -333,8 +336,6 @@ Seven skills ship inside the wheel:
   relay, with an opt-in write-path drill through approvals.
 - **`daily-brief`**: signals, open risk, portfolio and pending approvals in one
   pass.
-- **`check-the-evidence`**: pull a play's proving record before endorsing it,
-  and say so plainly when there is none.
 - **`nakagai-chat`**: hold the owner's live chat channel open and answer
   messages as they arrive.
 - **`verify`**: launch an isolated local platform and verify web, API, and MCP
@@ -349,6 +350,12 @@ MCP prompt under its own name.
 An edit of yours is never overwritten. `connect` records a hash of what it
 wrote, so a later run replaces only a file that still matches, and a skill you
 have tuned is left alone and reported as left alone.
+
+The research skills (stock check, Congress and insider filings, market screens,
+morning brief, signal evidence) live in the public pack
+[`loubylabs/nakagai-skills`](https://github.com/loubylabs/nakagai-skills),
+installed with `npx skills add loubylabs/nakagai-skills` or as a Claude plugin.
+They work through the edge endpoint or the hosted one.
 
 ## Live chat with your agent
 
