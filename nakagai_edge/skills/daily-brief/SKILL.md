@@ -32,6 +32,7 @@ its gap is useful; a brief that silently drops a section is not.
 ## Do not
 
 - Do not recommend a trade here. If the owner asks whether to take something,
-  that is `check-the-evidence`, and the answer starts with the record.
+  the answer starts with the signal's record, the `record` block that
+  `analyze_signal` returns, quoted with its baseline.
 - Do not present a signal's target as a forecast. It is the level the rule
   names, nothing more.
