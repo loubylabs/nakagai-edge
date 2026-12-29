@@ -170,8 +170,10 @@ Once connected, in order:
 2. `agent_checkin(status, note)`: heartbeat for the owner's activity feed.
    Once per session. If `mandate.directives.report_equity` is true, include
    `account_equity` and `day_pnl` together or not at all.
-3. `get_signals(since="today")` on the very first call to bootstrap your
-   cursor; afterwards call it bare, the cursor is keyed to your token.
+3. `get_signals()`: what the owner's rules matched since your last call, one
+   entry per stock per session. The first call starts at the latest session and
+   needs no setup; the cursor is keyed to your token. An empty read says why in
+   `reason`.
 4. Run `nakagai-edge listen`. It holds the channel for you, so there is no
    `await_events` loop to write: one JSON object per eligible event, on stdout,
    with the `seq` you should dedupe on. Every emitted object includes `seq`, `kind`, `at`, and `cursor`, followed by server-authored routing metadata:

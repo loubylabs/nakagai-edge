@@ -80,8 +80,9 @@ def scan_symbol(symbol: str) -> str:
 
 
 @mcp.tool()
-def get_signals(include_suppressed: bool = False, since: str = "") -> str:
-    """Today's signal clusters."""
+def get_signals(symbol: str = "", since: str = "", limit: int = 10,
+                page: str = "", include_suppressed: bool = False) -> str:
+    """One entry per stock per session, newest first."""
     return _echo("get_signals", locals())
 
 
