@@ -377,7 +377,8 @@ async def test_a_promoted_call_reaches_the_platform_with_what_was_asked(edge):
     # Only what the agent supplied. An omitted optional is not sent, because
     # `call_connector` would not have sent it either.
     assert platform_mcp.calls == [
-        ("get_signals", {"include_suppressed": False, "since": "2026-08-01"})]
+        ("get_signals", {"symbol": "", "since": "2026-08-01", "limit": 10,
+                         "page": "", "include_suppressed": False})]
 
 
 @pytest.mark.parametrize("spec_json", [

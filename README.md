@@ -5,10 +5,10 @@ the only place a broker credential is ever written to disk. Your agent talks to
 exactly one MCP endpoint, the edge, and never sees a token. The platform never
 sees one either.
 
-Version 0.11.2 is the current release. It retires the `check-the-evidence`
-skill, which named a tool that is gone; `connect` removes the installed copy
-unless you edited it, and the research skills now live in the public pack
-`loubylabs/nakagai-skills` (see "Skills"). `setup` checks a stored broker
+Version 0.11.3 is the current release. Its bundled skills read the platform's
+`get_signals` summary, one entry per stock per session, and `connect` updates
+the installed copies unless you edited them. The research skills live in the
+public pack `loubylabs/nakagai-skills` (see "Skills"). `setup` checks a stored broker
 login before it trusts it, and opens the browser when the broker has ended
 that session (see "Quickstart"). `nakagai-edge update` installs the
 newest release and restarts the edge onto it, in one command you run (see
