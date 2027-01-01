@@ -37,21 +37,6 @@ def test_the_two_connectors_extract_the_same_positions_from_different_shapes():
                    rh_payload) == expected
 
 
-def test_the_two_connectors_spell_a_buy_differently():
-    order = {"symbol": "AAPL", "side": "buy", "order_type": "limit",
-             "quantity": 1, "limit_price": 190.0, "stop_price": 180.0,
-             "time_in_force": "day", "account": "X"}
-    _, alien = resolve("place_order",
-                       SPECS["alien-broker"].capability("place_order"),
-                       order)
-    _, rh = resolve("place_order",
-                    SPECS["robinhood-trading"].capability("place_order"),
-                    order)
-    # The first alias each connector lists, in the broker's own key.
-    assert alien["action"] == "BUY"
-    assert rh["side"] == "buy"
-
-
 def test_the_two_connectors_extract_the_same_orders_from_different_shapes():
     # `stage` on one side, `state` on the other: the status axis only tests
     # divergence if the two connectors disagree about where the status lives.
@@ -69,14 +54,3 @@ def test_the_two_connectors_extract_the_same_orders_from_different_shapes():
     assert extract("list_orders",
                    SPECS["robinhood-trading"].capability("list_orders"),
                    rh_payload) == expected
-
-
-def test_the_two_connectors_resolve_a_cancel_differently():
-    args = {"order_id": "ORD-1", "account": "X"}
-    assert resolve("cancel_order",
-                   SPECS["alien-broker"].capability("cancel_order"),
-                   args) == ("scrub", {"ref": "ORD-1", "acct": "X"})
-    assert resolve("cancel_order",
-                   SPECS["robinhood-trading"].capability("cancel_order"),
-                   args) == ("cancel_order",
-                             {"order_id": "ORD-1", "account_number": "X"})

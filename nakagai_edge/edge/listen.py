@@ -6,7 +6,7 @@ the line and turn an arriving event into a wake-up. That is this module.
 Two classes of line come out, and the difference is the whole contract. The
 platform marks reply authority with the server-authored `response_required`
 field after routing each event. Everything else, a plain signal, a market
-event, an approval decision, a mandate change, is context the agent absorbs
+event, a mandate change, is context the agent absorbs
 silently: the scanner writes hundreds of signals and events a session and
 answering each one would bury the owner's conversation in their own pane. A
 market event names what fired in `detector` and nothing about direction or size
@@ -20,9 +20,8 @@ Four design points carry most of the weight:
   so a listener that exited in order to notify would flicker the owner's badge
   off between every message. The HTTP hold stays open; stdout carries the signal.
 * The listener is PACED. Every /api/agent/* route shares one per-agent token
-  bucket, so an unpaced drain here does not degrade chat, it 429s the trade
-  executor and the stop-loss brake: a granted approval then reads as "no such
-  approval" and a stop-loss execution report is dropped for good.
+  bucket, so an unpaced drain here does not degrade chat, it 429s the daemon's
+  own policy sync and portfolio reports.
 * The saved cursor NEVER outruns what has been emitted. A cursor past an
   unemitted owner message is silent message loss, which is the exact failure
   this feature exists to remove. During catch-up nothing is saved at all: the
@@ -110,8 +109,6 @@ RENDERERS = {
     "owner_msg": lambda b: {"text": b.get("text", ""), "from": b.get("from", "")},
     "signal": _named("id", "symbol", "strategy", "direction", "timeframe",
                      "bar_ts", "entry", "stop", "target", "rr"),
-    "approval_decided": _named("approval_id", "status", "decided_by",
-                               "connector_id", "tool", "signal_id"),
     "mandate_changed": _named("preset"),
     # A signal someone put a question mark against: the owner pressing "Ask
     # the agent", or their own confluence dial clearing on its own.
@@ -381,7 +378,7 @@ class ChannelListener:
         return events, int(payload.get("cursor", cursor))
 
     def _pace(self, started: float) -> None:
-        """Hold the request rate under the bucket the trade executor shares.
+        """Hold the request rate under the bucket the daemon shares.
 
         Measured rather than assumed. A quiet hold already spent its timeout, so
         this sleeps nothing; but if the server ever returns empty promptly, the

@@ -42,7 +42,7 @@ def _payload(*accounts):
     return {"data": {"accounts": list(accounts)}}
 
 
-GOOD = {"account_number": "463605220", "type": "cash", "deactivated": False}
+GOOD = {"account_number": "000000001", "type": "cash", "deactivated": False}
 
 
 def test_an_undeclared_property_is_tolerable_and_names_itself():

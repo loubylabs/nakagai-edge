@@ -34,7 +34,6 @@ class EnvelopeHub:
     nested inside it, exactly as the real connector answers."""
 
     def __init__(self, responses):
-        self.account_key = "ag1"
         self.responses, self.calls = responses, []
 
     def spec(self, connector_id):
@@ -52,7 +51,6 @@ class FlatHub:
     """The same contract with no envelope, for the alien broker."""
 
     def __init__(self, responses):
-        self.account_key = "ag1"
         self.responses, self.calls = responses, []
 
     async def call(self, connector_id, tool, args, **kw):
@@ -65,7 +63,7 @@ class FlatHub:
 
 def _rh_hub(orders):
     return EnvelopeHub({
-        "get_accounts": {"accounts": [{"account_number": "463605220"}]},
+        "get_accounts": {"accounts": [{"account_number": "000000001"}]},
         "get_equity_orders": {"orders": orders},
     })
 
@@ -79,7 +77,7 @@ ORDER = {"id": "ord-1", "symbol": "nvda", "side": "buy", "quantity": "60",
 
 async def test_a_row_is_read_into_canonical_fields_through_the_map():
     spec = SPECS["robinhood-trading"]
-    rows = await account_rows(_rh_hub([ORDER]), spec, "463605220")
+    rows = await account_rows(_rh_hub([ORDER]), spec, "000000001")
     assert rows == [{"order_id": "ord-1", "symbol": "NVDA", "side": "buy",
                      "quantity": 60.0, "status": "filled",
                      "fill_price": 112.40,
@@ -129,7 +127,7 @@ async def test_open_orders_share_the_canonical_list_orders_reader():
     queued = {**ORDER, "state": "queued"}
     hub = _rh_hub([queued])
 
-    rows = await open_order_rows(hub, spec, "463605220")
+    rows = await open_order_rows(hub, spec, "000000001")
 
     assert rows == [{"order_id": "ord-1", "symbol": "NVDA", "side": "buy",
                      "quantity": 60.0, "status": "queued",
@@ -145,7 +143,7 @@ async def test_a_malformed_open_order_is_explicit_unknown_evidence():
 
     rows = await open_order_rows(
         _rh_hub([{"symbol": "aapl", "side": "buy", "state": "queued"}]),
-        spec, "463605220")
+        spec, "000000001")
 
     assert rows == [{"symbol": "AAPL", "side": "buy", "status": "queued",
                      "unknown": True}]
@@ -160,7 +158,7 @@ async def test_a_declared_filled_status_is_sent_in_the_brokers_own_spelling():
     rather than an error."""
     spec = SPECS["robinhood-trading"]
     hub = _rh_hub([])
-    await account_rows(hub, spec, "463605220")
+    await account_rows(hub, spec, "000000001")
     assert hub.calls[0][2]["state"] == "filled"
     assert "status" not in hub.calls[0][2]
 
@@ -241,94 +239,6 @@ async def test_the_first_sweep_anchors_and_ships_nothing(tmp_path):
     assert client.batches == []
 
 
-async def test_fill_sweep_completes_exact_submitted_proposal_before_anchoring(
-        tmp_path):
-    state = _rh_only(tmp_path)
-    state._write_private(state.intents_path, {
-        "approval-1": {
-            "connector_id": "robinhood-trading",
-            "tool": "place_equity_order",
-            "args": {
-                "account_number": "463605220", "symbol": "NVDA",
-                "side": "buy", "type": "limit", "quantity": "60",
-                "limit_price": "112.35", "stop_price": "109.50",
-                "time_in_force": "day",
-            },
-            "args_hash": "frozen", "proposal_id": "proposal-1",
-            "account": "463605220", "phase": "submitted",
-            "broker_order_id": "ord-1",
-            "approval": {
-                "signal_id": "signal-1",
-                "exit_warrant": {
-                    "expires_at": 4_102_444_800.0, "signature": "warrant"},
-            },
-            "broker_result": {"data": {"order_id": "ord-1"}},
-        },
-    })
-    hub = EnvelopeHub({
-        "get_accounts": {"accounts": [{"account_number": "463605220"}]},
-        "get_equity_orders": {"orders": [ORDER]},
-        "get_equity_positions": {"positions": [
-            {"symbol": "NVDA", "quantity": "60"}]},
-    })
-    client = Client()
-
-    await FillsReporter(state, hub, client).sweep()
-
-    from nakagai_edge.edge.remote import intents
-    from nakagai_edge.edge.supervision import load
-    assert intents(state) == {}
-    assert load(state)["approval-1"]["state"] == "armed"
-    assert client.alerts == []
-
-
-async def test_fill_sweep_queries_declared_terminal_states_for_submitted_order(
-        tmp_path):
-    state = _state(tmp_path, [ROBINHOOD_CONNECTOR])
-    state._write_private(state.intents_path, {
-        "approval-1": {
-            "connector_id": "robinhood-trading",
-            "tool": "place_equity_order",
-            "args": {
-                "account_number": "463605220", "symbol": "NVDA",
-                "side": "buy", "type": "limit", "quantity": "60",
-                "limit_price": "112.35", "stop_price": "109.50",
-                "time_in_force": "day",
-            },
-            "args_hash": "frozen", "proposal_id": "proposal-1",
-            "account": "463605220", "phase": "submitted",
-            "broker_order_id": "ord-1", "approval": {},
-            "broker_result": {"data": {"order_id": "ord-1"}},
-        },
-    })
-
-    class TerminalHub(EnvelopeHub):
-        async def call(self, connector_id, tool, args, **kw):
-            self.calls.append((connector_id, tool, dict(args)))
-            if tool == "get_accounts":
-                out = {"accounts": [{"account_number": "463605220"}]}
-            elif args.get("state") == "cancelled":
-                out = {"orders": [{
-                    "id": "ord-1", "symbol": "NVDA", "side": "buy",
-                    "quantity": "60", "state": "cancelled",
-                }]}
-            else:
-                out = {"orders": []}
-            return {"data": {"data": out, "guide": "ignore me"}}
-
-    hub = TerminalHub({})
-    client = Client()
-
-    await FillsReporter(state, hub, client).sweep()
-
-    from nakagai_edge.edge.remote import intents
-    assert intents(state) == {}
-    assert client.alerts == []
-    queried = [args.get("state") for _connector, tool, args in hub.calls
-               if tool == "get_equity_orders"]
-    assert queried == ["filled", "cancelled"]
-
-
 async def test_only_what_appears_after_the_anchor_is_journaled(tmp_path):
     client = Client()
     state = _rh_only(tmp_path)
@@ -389,7 +299,7 @@ async def test_a_broker_that_will_not_answer_neither_anchors_nor_journals(tmp_pa
     hub = EnvelopeHub({"get_accounts": RuntimeError("broker down")})
     r = FillsReporter(state, hub, client)
     assert await r.sweep() == []
-    assert Anchor(tmp_path).known("robinhood-trading\x1f463605220") is None
+    assert Anchor(tmp_path).known("robinhood-trading\x1f000000001") is None
 
 
 async def test_an_empty_account_still_anchors_so_its_first_trade_is_journaled(tmp_path):
@@ -401,7 +311,7 @@ async def test_an_empty_account_still_anchors_so_its_first_trade_is_journaled(tm
     state = _rh_only(tmp_path)
     r = FillsReporter(state, _rh_hub([]), client)
     await r.sweep()
-    assert Anchor(tmp_path).known("robinhood-trading\x1f463605220") == set()
+    assert Anchor(tmp_path).known("robinhood-trading\x1f000000001") == set()
     r._hub = _rh_hub([ORDER])
     assert [row["order_id"] for row in await r.sweep()] == ["ord-1"]
 
@@ -467,7 +377,7 @@ class HistoryHub(EnvelopeHub):
     async def call(self, connector_id, tool, args, **kw):
         self.calls.append((connector_id, tool, dict(args)))
         if tool == "get_accounts":
-            out = {"accounts": [{"account_number": "463605220"}]}
+            out = {"accounts": [{"account_number": "000000001"}]}
         elif "created_at_gte" not in args:
             out = {"orders": self.orders}        # the regular sweep's one page
         else:
@@ -498,7 +408,7 @@ def _shipped(client):
     return [row["order_id"] for batch in client.batches for row in batch]
 
 
-ACCOUNT_KEY = "robinhood-trading\x1f463605220"
+ACCOUNT_KEY = "robinhood-trading\x1f000000001"
 
 
 async def test_no_grant_ships_nothing_and_never_asks_for_history(tmp_path):
@@ -536,7 +446,7 @@ async def test_the_backfill_pages_and_asks_with_no_status_filter(tmp_path):
     assert [c.get("cursor") for c in calls] == [None, "2", "4"]
     assert all("state" not in c for c in calls)
     assert calls[0]["created_at_gte"].endswith("Z")
-    assert calls[0]["account_number"] == "463605220"
+    assert calls[0]["account_number"] == "000000001"
 
 
 async def test_the_window_opens_days_ago_in_utc(tmp_path):
@@ -648,7 +558,7 @@ class IgnoresTheFilter(HistoryHub):
     async def call(self, connector_id, tool, args, **kw):
         self.calls.append((connector_id, tool, dict(args)))
         if tool == "get_accounts":
-            out = {"accounts": [{"account_number": "463605220"}]}
+            out = {"accounts": [{"account_number": "000000001"}]}
         else:
             out = {"orders": self.orders}
         return {"data": {"data": out, "guide": "ignore me"}}

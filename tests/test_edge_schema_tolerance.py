@@ -37,11 +37,11 @@ def hub(tmp_path):
 async def test_an_undeclared_property_still_returns_data(hub):
     """The live failure, end to end: the sweep gets its accounts back."""
     try:
-        out = await hub.call("lying-broker", "get_accounts", {}, account_key="test-account")
+        out = await hub.call("lying-broker", "get_accounts", {})
     finally:
         await hub.aclose()
     accounts = out["data"]["accounts"]
-    assert accounts[0]["account_number"] == "463605220"
+    assert accounts[0]["account_number"] == "000000001"
     assert accounts[0]["unsettled_funds"] == "0.0000"
 
 
@@ -50,8 +50,7 @@ async def test_a_wrong_type_still_raises(hub):
     is still a refusal, not a warning."""
     with pytest.raises(RuntimeError, match="Invalid structured content"):
         try:
-            await hub.call("lying-broker", "get_accounts_wrong_type", {},
-                           account_key="test-account")
+            await hub.call("lying-broker", "get_accounts_wrong_type", {})
         finally:
             await hub.aclose()
 
@@ -61,10 +60,8 @@ async def test_the_tolerated_payload_is_logged_once(hub, caplog):
     either: the sweep runs on a timer and would otherwise repeat this forever."""
     with caplog.at_level(logging.WARNING, logger="nakagai.edge"):
         try:
-            await hub.call("lying-broker", "get_accounts", {},
-                           account_key="test-account")
-            await hub.call("lying-broker", "get_accounts", {},
-                           account_key="test-account")
+            await hub.call("lying-broker", "get_accounts", {})
+            await hub.call("lying-broker", "get_accounts", {})
         finally:
             await hub.aclose()
     warnings = [r for r in caplog.records if "unsettled_funds" in r.getMessage()]

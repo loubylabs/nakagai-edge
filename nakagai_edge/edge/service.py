@@ -38,7 +38,7 @@ LABEL = "ai.nakag.edge"
 UNIT = "nakagai-edge.service"
 THROTTLE_S = 30
 # How long the manager waits after SIGTERM before it SIGKILLs. The daemon
-# holds broker credentials and may have an exit order in flight, and
+# holds broker credentials and may be writing a refreshed token, and
 # `daemon.stop` never escalates past SIGTERM (it gives a clean stop 10
 # seconds and then hands the call to a human). The manager's defaults
 # (launchd 20 s, systemd 90 s) are not a decision anyone made here, so this

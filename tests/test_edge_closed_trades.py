@@ -19,7 +19,7 @@ from tests.fixtures.alien_registry import ALIEN_CONNECTOR, ROBINHOOD_CONNECTOR
 pytestmark = pytest.mark.anyio
 
 DAY = 86400
-KEY = "robinhood-trading\x1f463605220"
+KEY = "robinhood-trading\x1f000000001"
 
 
 @pytest.fixture
@@ -46,7 +46,6 @@ class Broker:
     to."""
 
     def __init__(self, trades, page_size=2, honors_span=True, fail=False):
-        self.account_key = "ag1"
         self.trades, self.page_size = trades, page_size
         self.honors_span, self.fail = honors_span, fail
         self.calls = []
@@ -54,7 +53,7 @@ class Broker:
     async def call(self, connector_id, tool, args, **kw):
         self.calls.append((tool, dict(args)))
         if tool == "get_accounts":
-            out = {"accounts": [{"account_number": "463605220"}]}
+            out = {"accounts": [{"account_number": "000000001"}]}
         else:
             if self.fail:
                 raise RuntimeError("broker down")
@@ -138,7 +137,7 @@ async def test_a_trade_after_first_sight_ships_once_and_survives_a_restart(tmp_p
     await ClosedTradesReporter(state, broker, client).sweep()
     assert _shipped(client) == ["NEW"]
     row = client.batches[0][0]
-    assert row == {"connector_id": "robinhood-trading", "account": "463605220",
+    assert row == {"connector_id": "robinhood-trading", "account": "000000001",
                    "closed_at": row["closed_at"], "symbol": "NEW",
                    "side": "sell", "quantity": 10.0, "price": 101.25,
                    "realized_pnl": 12.5, "trade_key": trade_key(row)}
@@ -501,8 +500,6 @@ def test_an_untranslated_span_widens_to_one_the_map_knows():
 
 async def test_the_alien_broker_is_asked_in_its_own_words(tmp_path):
     class Alien:
-        account_key = "ag1"
-
         def __init__(self):
             self.calls = []
 
@@ -579,8 +576,6 @@ class _Sweeper:
 async def test_the_fills_loop_runs_both_and_survives_either_failing(
         tmp_path, monkeypatch, fills_fail, closed_fail):
     import nakagai_edge.edge.runtime as runtime
-    from nakagai_edge.edge.audit import EdgeAudit
-    from nakagai_edge.edge.brake import Brake
     monkeypatch.setattr(runtime, "FILLS_INTERVAL_S", 0.01)
     monkeypatch.setattr(runtime, "sync_once", lambda *a, **k: False)
 
@@ -590,9 +585,7 @@ async def test_the_fills_loop_runs_both_and_survives_either_failing(
 
     state = _state(tmp_path, ())
     fills, closed = _Sweeper(fills_fail), _Sweeper(closed_fail)
-    audit = EdgeAudit(state)
-    tasks = await runtime._loops(state, object(), object(), audit, _Reporter(),
-                                 Brake(state, object(), object(), audit),
+    tasks = await runtime._loops(state, object(), object(), _Reporter(),
                                  fills, closed)
     for _ in range(200):
         if fills.runs >= 2 and closed.runs >= 2:

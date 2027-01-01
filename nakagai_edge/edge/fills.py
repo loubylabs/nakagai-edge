@@ -1,9 +1,5 @@
-"""The fill journal: what the broker's order history says, recorded locally,
-reconciled against submitted entries, and shipped to the platform.
-
-This is the one path that declares an order filled. A submitted entry must
-match its exact broker order id here before supervision starts. An order id no
-approval claims remains an owner-placed trade when the rows reach the platform.
+"""The fill journal: what the broker's order history says, recorded locally and
+shipped to the platform.
 
 Three rules govern this module, and each of them inverts a rule that holds
 elsewhere in the edge. They are worth reading before changing anything.
@@ -23,12 +19,10 @@ one once, anchored or not, then records the window in `fills-history.json` so
 it is read once. Anything older than the window stays anchored and unsent. A
 map with no `since` never backfills.
 
-**Rows are read with `read_row`, not `read_partial`.** portfolio._positions
+**Rows are read with `read_row`, not `read_partial`.** portfolio.position_rows
 does the opposite, deliberately, because a position dropped for an unreadable
-quantity looks CLOSED and releases the brake off a live position. A fill has no
-such safety role. What it has instead is `order_id`, which is the only thing
-that can dedupe it and the only thing that can join it to an approval, so a row
-without one would re-ship on every sweep forever and could never be attributed.
+quantity looks CLOSED. What a fill has instead is `order_id`, the only thing
+that can dedupe it, so a row without one would re-ship on every sweep forever.
 Different job, opposite rule.
 
 **The seen-set is keyed on (order_id, status), not order_id.** An order seen
@@ -47,11 +41,9 @@ from pathlib import Path
 
 from nakagai_edge.capability import (CapabilityError, first, pages,
                                      read_partial, read_row, resolve)
-from nakagai_edge.edge.audit import EdgeAudit
 from nakagai_edge.edge.journal import Journal
 from nakagai_edge.edge.portfolio import (broker_specs, listed_accounts,
                                          tiered_accounts)
-from nakagai_edge.edge.remote import intents
 from nakagai_edge.edge.sync import trade_history_days
 
 FILLS_INTERVAL_S = 300          # the timer loop's cadence
@@ -68,13 +60,12 @@ log = logging.getLogger("nakagai.edge")
 def filled_status(cap) -> str:
     """The broker's own word for a filled order, or "" when it declares none.
 
-    Read off the map here rather than translated by capability._outbound, and
-    the distinction matters. `_outbound` translates by canonical field, so
-    teaching it `status` would also translate the AGENT-facing `list_orders`
-    tool, whose docstring promises the opposite: a status passed there goes to
-    the broker in its own spelling. An agent naming a state the connector had
-    not enumerated would start getting a CapabilityError where it used to get
-    an answer.
+    Read off the map here rather than translated by capability.resolve, and
+    the distinction matters. Teaching that to translate `status` would also
+    translate the AGENT-facing `list_orders` tool, whose docstring promises the
+    opposite: a status passed there goes to the broker in its own spelling. An
+    agent naming a state the connector had not enumerated would start getting a
+    CapabilityError where it used to get an answer.
 
     The edge still knows no broker's vocabulary. The map holds the word; this
     reads it.
@@ -166,21 +157,19 @@ def fetcher(hub, spec, name: str):
 
     async def fetch(args: dict):
         tool, resolved = resolve(name, cap, args)
-        return (await hub.call(
-            spec.id, tool, resolved, account_key=hub.account_key
-        )).get("data")
+        return (await hub.call(spec.id, tool, resolved)).get("data")
     return fetch
 
 
 async def _order_rows(hub, spec, account: str, *, status: str = "",
                       retain_unknown: bool = False) -> list[dict] | None:
-    """One list_orders call and parse path for fills and exposure.
+    """One list_orders call and parse path for fills and open orders.
 
     `None` means the connector answered with something that was not the list
     its map declares. An empty list means the broker authoritatively answered
-    that it has no matching orders. Exposure retains malformed rows as explicit
-    unknown evidence; the fill journal still drops them because without an id
-    it cannot deduplicate or attribute a historical fill.
+    that it has no matching orders. The portfolio keeps malformed rows as
+    explicit unknown evidence; the fill journal drops them because without an
+    id it cannot deduplicate a historical fill.
     """
     cap = spec.capability("list_orders")
     args: dict = {"account": account}
@@ -225,8 +214,8 @@ async def open_order_rows(hub, spec, account: str) -> list[dict] | None:
 
     The broker's default is intentionally requested without a status filter:
     the connector's own working-order semantics remain its authority. A
-    malformed row is retained with `unknown: true` so it can block a later
-    autonomous entry instead of vanishing into an apparently empty book.
+    malformed row is retained with `unknown: true` instead of vanishing into an
+    apparently empty book.
     """
     return await _order_rows(hub, spec, account, retain_unknown=True)
 
@@ -378,43 +367,6 @@ class FillsReporter:
                                 "are not journaled this cycle: %s", spec.id, error)
                     continue
                 for account, rows in accounts:
-                    from nakagai_edge.edge.executor import (
-                        declared_terminal_order_values,
-                        reconcile_submitted_fills,
-                    )
-                    await reconcile_submitted_fills(
-                        self._hub, self._state, self._client,
-                        EdgeAudit(self._state), spec, account, rows)
-                    submitted = any(
-                        isinstance(intent, dict)
-                        and intent.get("phase") == "submitted"
-                        and intent.get("connector_id") == spec.id
-                        and intent.get("account") == account
-                        for intent in intents(self._state).values()
-                    )
-                    if submitted:
-                        for status in declared_terminal_order_values(spec):
-                            try:
-                                terminal_rows = await _order_rows(
-                                    self._hub, spec, account, status=status)
-                            except Exception as error:  # noqa: BLE001 (retry next sweep)
-                                log.warning(
-                                    "terminal order status %s unreadable for %s "
-                                    "account %s: %s", status, spec.id, account, error)
-                                continue
-                            await reconcile_submitted_fills(
-                                self._hub, self._state, self._client,
-                                EdgeAudit(self._state), spec, account,
-                                terminal_rows or [])
-                            submitted = any(
-                                isinstance(intent, dict)
-                                and intent.get("phase") == "submitted"
-                                and intent.get("connector_id") == spec.id
-                                and intent.get("account") == account
-                                for intent in intents(self._state).values()
-                            )
-                            if not submitted:
-                                break
                     journaled.extend(self._absorb(spec.id, account, rows))
                     journaled.extend(await self._backfill(spec, account))
             await self._ship()

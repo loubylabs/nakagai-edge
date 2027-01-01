@@ -78,16 +78,10 @@ def test_coerce_verbatim_rejects_a_container():
     assert coerce("equity", {"buying_power": "1.00"}, cap) is None
 
 
-def test_vocabulary_covers_the_eight_capabilities():
+def test_the_vocabulary_is_six_reads():
     assert set(CAPABILITIES) == {
         "list_accounts", "get_balance", "list_positions", "get_quote",
-        "list_orders", "place_order", "cancel_order", "list_closed_trades"}
-
-
-def test_write_capabilities_are_marked_as_writes():
-    assert CAPABILITIES["place_order"].is_write is True
-    assert CAPABILITIES["cancel_order"].is_write is True
-    assert CAPABILITIES["get_balance"].is_write is False
+        "list_orders", "list_closed_trades"}
 
 
 # ---- sizing an order in money instead of shares ---------------------------
@@ -314,7 +308,7 @@ def test_list_closed_trades_shape():
     assert vocab.args == ("account", "span", "cursor")
     assert vocab.required == ("symbol", "closed_at")
     assert vocab.optional == ("side", "quantity", "price", "realized_pnl")
-    assert (vocab.is_list, vocab.is_write) == (True, False)
+    assert vocab.is_list is True
 
 
 def test_a_span_is_sent_as_the_first_broker_word():

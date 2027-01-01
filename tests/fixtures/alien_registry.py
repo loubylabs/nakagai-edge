@@ -1,7 +1,11 @@
 """Registry entries used across the capability tests.
 
-Two connectors that do the same eight things in completely different words.
-Every migrated path is tested against both.
+Two connectors that do the same six reads in completely different words. Every
+migrated path is tested against both.
+
+Both entries also carry `place_order` and `cancel_order`, as a registry written
+for an older edge does. This edge ignores them, and that these entries still
+parse is part of what the suite proves.
 """
 
 ALIEN_CONNECTOR = {
@@ -41,14 +45,6 @@ ALIEN_CONNECTOR = {
             "args": {"symbols": "tickers"},
             "items": ["ticks"],
             "fields": {"symbol": ["tkr"], "price": ["last"]}},
-        # The plain verb FIRST, then the ones the broker also answers with.
-        # Every spelling here is recognized when a side is read back off an
-        # order, and the first is the single one the edge sends when it places
-        # one or builds a stop's exit. Leading with BUY_TO_OPEN would send that
-        # for every buy, including the one meant to cover a short, which is the
-        # trap README's "The order inside `values.side` is load-bearing" rule
-        # warns about; a fixture every migrated path is tested against should
-        # model the practice rather than the trap.
         "place_order": {
             "tool": "submit",
             "args": {"symbol": "ticker", "side": "action", "order_type": "kind",
@@ -99,7 +95,7 @@ ROBINHOOD_CONNECTOR = {
     "guardrails": {
         "allow_writes": True,
         "read_only_tools": ["get_*"],
-        "accounts": {"allow": ["463605220"]},
+        "accounts": {"allow": ["000000001"]},
         "approvals": {"require_for": ["place_*", "cancel_*"]},
     },
     "capabilities": {

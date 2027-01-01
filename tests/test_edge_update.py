@@ -83,13 +83,6 @@ def _pidfile(state, *, port, version="0.2.1", pid=None):
          "started_at": 1.0, "version": version}))
 
 
-def _armed(state):
-    state.supervised_path.parent.mkdir(parents=True, exist_ok=True)
-    state.supervised_path.write_text(json.dumps({"p1": {
-        "position_id": "p1", "symbol": "AAPL", "quantity": 120,
-        "stop_price": 224.10, "state": "armed", "blocked": ""}}))
-
-
 @pytest.fixture
 def serving(root, ran):
     """An edge this root can prove is its own, on an old version. A restart
@@ -159,8 +152,8 @@ def test_a_daemon_behind_a_current_install_is_restarted_not_called_newest(
 
 def test_an_upgrade_that_upgraded_nothing_restarts_nothing(
         serving, ran, monkeypatch, capsys):
-    """uv exits 0 on an install pinned to a version. The brake watch is not
-    cut for that, and nothing is called installed that is not."""
+    """uv exits 0 on an install pinned to a version. The edge is not bounced
+    for that, and nothing is called installed that is not."""
     _index(monkeypatch, "9.9.9")
     ran.version = package_version()
     assert main(["update"]) == 1
@@ -210,20 +203,6 @@ def test_a_login_service_for_another_root_is_named_not_restarted(
     assert main(["update"]) == 0
     assert ran.calls == [UV, ASK]
     assert "/other" in capsys.readouterr().err
-
-
-def test_an_armed_brake_refuses_before_anything_is_installed(
-        serving, ran, monkeypatch, capsys):
-    _index(monkeypatch, "9.9.9")
-    _armed(serving.state)
-    assert main(["update"]) == 3
-    assert ran.calls == []
-    err = capsys.readouterr().err
-    assert "AAPL" in err
-    assert "nakagai-edge update --force" in err
-
-    assert main(["update", "--force"]) == 0
-    assert ran.calls == [UV, ASK, [*RESTART, "--force"]]
 
 
 def test_a_port_it_cannot_claim_refuses_before_anything_is_installed(

@@ -30,7 +30,7 @@ import yaml
 from mcp.client.session import ClientSession
 
 from nakagai_edge.config import ConnectorSpec, load_specs, resolve_env_refs
-from nakagai_edge.guardrails import annotate_tools, evaluate
+from nakagai_edge.guardrails import annotate_tools, evaluate, is_platform
 from nakagai_edge.response_schema import undeclared_properties
 
 RECONNECT_BACKOFF_S = 30.0
@@ -220,11 +220,14 @@ class Connection:
             "enabled": self.spec.enabled, "status": self.status,
             "tool_count": len(self.tools), "last_error": self.last_error,
             "server_info": self.server_info,
-            "allow_writes": self.spec.guardrails.allow_writes,
+            # What the edge will do, not what the registry asked for: the two
+            # differ on a broker, where guardrails.py denies every write.
+            "allow_writes": (self.spec.guardrails.allow_writes
+                             and is_platform(self.spec)),
             "auth_mode": self.spec.auth.mode,
             "auth_state": self.auth_state(root),
-            # What this connector can be asked to DO, in the shared vocabulary.
-            # An agent reads this to know which broker serves `place_order`
+            # What this connector can be asked for, in the shared vocabulary.
+            # An agent reads this to know which broker serves `list_orders`
             # before it calls one, rather than discovering the gap as a refusal.
             "capabilities": self.spec.capability_names,
         }
@@ -285,7 +288,7 @@ def serialize_result(result) -> dict:
 class ConnectorHub:
     """Lazy, cached connections to every configured downstream MCP server."""
 
-    def __init__(self, root: Path, connect=None, approvals=None) -> None:
+    def __init__(self, root: Path, connect=None) -> None:
         self.root = Path(root)
         self._conns: dict[str, Connection] = {}
         # OAuth connect failures per connector id since its last success. One
@@ -298,15 +301,6 @@ class ConnectorHub:
         self._oauth_failed_at: dict[str, float] = {}
         self._lock = asyncio.Lock()
         self._connect = connect or self._default_connect  # test seam
-        self._approvals = approvals
-
-    @property
-    def approvals(self):
-        """Lazy: the journal lives under the root, which may not exist at init."""
-        if self._approvals is None:
-            from nakagai_edge.approvals import ApprovalQueue
-            self._approvals = ApprovalQueue(self.root / "results" / "approvals.jsonl")
-        return self._approvals
 
     # ---- registry -------------------------------------------------------
 
@@ -488,27 +482,19 @@ class ConnectorHub:
         conn.last_used = time.monotonic()
         return {"connector": connector_id, "tools": annotate_tools(spec, conn.tools)}
 
-    async def call(self, connector_id: str, tool: str, args: dict, *,
-                   account_key: str, requested_by: str = "",
-                   approved: bool = False, signal_id: str = "") -> dict:
+    async def call(self, connector_id: str, tool: str, args: dict) -> dict:
         """Proxy one downstream tool call, after the guardrails clear it.
 
-        `approved=True` is the post-human-decision path: the guardrails run again
-        against *current* config (a connector disabled since the request was made
-        still refuses), but a verdict of `approve` no longer enqueues; it means
-        "the human already said yes". Only the ApprovalQueue may set this.
-
-        `signal_id` is the id of a signal Nakagai emitted that this order claims to
-        execute. It is resolved and frozen onto the approval record for the audit
-        trail.
+        The only place in this package that sends a tool call downstream, and
+        it takes no argument that could soften a verdict.
         """
         spec = self.spec(connector_id)
         spec.check_connectable()
         if not spec.enabled:
             raise GuardrailDenied(f"connector {connector_id!r} is disabled")
 
-        # Connect first: the downstream's own readOnlyHint is the strongest
-        # signal for write-classification, and it only exists once we've listed.
+        # Connect first: the downstream's own readOnlyHint is part of the
+        # classification, and it only exists once we've listed.
         conn = await self._ensure_connected(spec)
         if not any(t.get("name") == tool for t in conn.tools):
             known = ", ".join(sorted(t.get("name", "") for t in conn.tools)[:20])
@@ -516,23 +502,8 @@ class ConnectorHub:
                                  f"(has: {known})")
 
         verdict = evaluate(spec, tool, args, read_only_hint=self._hint_for(conn, tool))
-        if verdict.decision == "deny":
+        if not verdict.allowed:
             raise GuardrailDenied(verdict.reason)
-        if verdict.decision == "approve" and not approved:
-            queue = self.approvals
-            if queue is None:
-                raise GuardrailDenied(
-                    f"{verdict.reason}; no approval queue is configured. "
-                    f"Remove this tool from approvals.require_for to allow it")
-            record = queue.enqueue(account_key, connector_id, tool, args,
-                                   ttl_s=spec.guardrails.approvals.ttl_s,
-                                   requested_by=requested_by,
-                                   signal_id=signal_id)
-            return {"connector": connector_id, "tool": tool, "is_write": verdict.is_write,
-                    "approval_required": True, "approval_id": record.id,
-                    "status": record.status, "expires_at": record.expires_at,
-                    "message": f"{verdict.reason}. Poll get_approval({record.id!r}) "
-                               f"for the outcome."}
 
         conn.last_used = time.monotonic()
         result = await conn._session.call_tool(

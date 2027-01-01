@@ -1,14 +1,14 @@
 ---
 name: verify-edge
-description: Run the edge health ladder: prove the local edge, its pairing, every connector, and the platform relay (check-in, portfolio, events) are green, with an opt-in write-path drill through approvals. Use when asked whether the edge is healthy, connected, relaying, or "everything green", or after connect-edge / pair-agent to confirm the result.
+description: Run the edge health ladder: prove the local edge, its pairing, every connector, and the platform relay (check-in, portfolio, events) are green. Use when asked whether the edge is healthy, connected, relaying, or "everything green", or after connect-edge / pair-agent to confirm the result.
 ---
 
 # Verify the edge, end to end
 
 A ladder of checks from the local process outward. Run them in order and
 report a green/red table at the end; each rung names the skill or fix that
-repairs it. Every rung is read-only except the last, which is opt-in and
-needs a human.
+repairs it. No rung touches the broker with anything but a read: the edge
+refuses the rest.
 
 Roots and endpoints assumed: edge state in `~/.nakagai/edge/`, edge MCP at
 `http://127.0.0.1:8330/mcp/`, hosted platform at `https://api.nakag.ai`.
@@ -93,41 +93,17 @@ TOKEN=$(python3 -c "import json,os;print(json.load(open(os.path.expanduser('~/.n
 curl -s -o /dev/null -w "%{http_code}\n" -H "Authorization: Bearer $TOKEN" https://api.nakag.ai/api/agent/bundle   # 200
 ```
 
-## Rung 5 (opt-in, needs a human): write path through approvals
-
-Only with the owner's explicit go-ahead, because it creates a real approval
-record and, on a real broker, a real order. Prefer the demo broker where
-available.
-
-1. Propose one order on the platform with `propose_order` (protocol 1: a
-   good-till-cancelled buy limit with a protective stop below the limit);
-   expect `ok: true` and a pending proposal.
-2. Human approves it on the platform's Approvals page. Within a few seconds
-   the edge adopts the grant; its audit journal records `adopted` with the
-   `approval_id`.
-3. Poll `get_approval(approval_id)` until status leaves `granted`; expect
-   `executed` with a result, or a broker-side `error` message (which still
-   proves the relay: the signed grant reached the edge and the edge dialed
-   the broker).
-4. If the record instead sits `granted` with no `adopted` journal entry, the
-   edge never picked the grant up: check the executor loop is running (it
-   polls every ~5s), that policy is fresh, and that exactly one
-   order-capable broker has exactly one full-access account.
-
-Never resubmit an approval that returned `error` with
-`outcome_unknown: true`; the broker may already hold the order.
-
 ## Report format
 
 End with a table: one row per rung (and per connector in rung 3), columns
 `check | result | evidence | fix`. Evidence is the actual observed value
 (status code, tool count, mandate phase), not "ok". Anything amber (lazy
-connector never dialed, rung 5 skipped) is listed as NOT VERIFIED rather
+connector never dialed) is listed as NOT VERIFIED rather
 than green; unverified and green must never look the same.
 
 ## Related
 
 - `connect-edge` (repair anything red in rungs 1-3)
 - `pair-agent` (credential problems, revocation, re-pairing)
-- `https://app.nakag.ai/docs/edge` (write path and failure-mode reference). The
+- `https://app.nakag.ai/docs/edge` (failure-mode reference). The
   docs viewer is behind a login, so it needs the owner's session.

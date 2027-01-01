@@ -3,8 +3,8 @@
 It advertises twenty-five tools `nakagai_platform/mcp_server.py` serves, with
 their real signatures, because promotion is DERIVED from those schemas: a
 fixture that simplified them would prove the promotion works on a shape the
-platform never sends. Nine of the names collide with the edge's own tools on
-purpose (agent_checkin, call_connector, get_approval, get_connector_status,
+platform never sends. Eight of the names collide with the edge's own tools on
+purpose (agent_checkin, call_connector, get_connector_status,
 list_connector_tools, list_peers, claim_message, send_message, request_peer);
 that collision is the point of half the tests.
 
@@ -185,7 +185,7 @@ async def call_connector(connector_id: str, tool: str, args_json: str = "{}",
 
 @mcp.tool()
 def get_approval(approval_id: str) -> str:
-    """Collides with the edge's own get_approval."""
+    """Status of one approval."""
     return _echo("get_approval", locals())
 
 

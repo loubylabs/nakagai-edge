@@ -6,8 +6,11 @@ failure this fixture exists to catch.
 """
 
 from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
 
 mcp = MCPServer("alien-broker")
+# Opaque names say nothing, so the broker's own word is what makes these reads.
+READS = ToolAnnotations(readOnlyHint=True)
 
 ACCOUNTS = [{"acct": "AL-1", "label": "Alien Main", "kind": "margin"}]
 HOLDINGS = {"AL-1": [{"ticker": "aapl", "qty": "25", "cost": "187.20"},
@@ -15,26 +18,26 @@ HOLDINGS = {"AL-1": [{"ticker": "aapl", "qty": "25", "cost": "187.20"},
 PRICES = {"AAPL": "190.00", "MSFT": "415.00"}
 
 
-@mcp.tool()
+@mcp.tool(annotations=READS)
 def accounts_list() -> dict:
     """List accounts."""
     return {"accounts": ACCOUNTS}
 
 
-@mcp.tool()
+@mcp.tool(annotations=READS)
 def balances(acct: str) -> dict:
     """Account balances."""
     return {"net_liq": "104238.55", "settled_cash": "50.00",
             "power": "12038.10", "denom": "USD"}
 
 
-@mcp.tool()
+@mcp.tool(annotations=READS)
 def holdings(acct: str) -> dict:
     """Open holdings."""
     return {"holdings": HOLDINGS.get(acct, [])}
 
 
-@mcp.tool()
+@mcp.tool(annotations=READS)
 def ticker(tickers: list[str]) -> dict:
     """Last prices."""
     return {"ticks": [{"tkr": s, "last": PRICES.get(s.upper(), "1.00")}
@@ -49,7 +52,7 @@ def submit(acct: str, ticker: str, action: str, qty: float,
     return {"order_ref": "AL-ORD-1", "state": "accepted"}
 
 
-@mcp.tool()
+@mcp.tool(annotations=READS)
 def orders(acct: str, state: str = "") -> dict:
     """Working orders.
 

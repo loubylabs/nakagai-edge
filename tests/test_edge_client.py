@@ -44,21 +44,6 @@ def test_bundle_etag_and_304():
     assert etag2 == "v1" and none is None
 
 
-def test_approval_round_trip_paths():
-    seen = []
-    def handler(req):
-        seen.append((req.method, req.url.path))
-        return httpx.Response(200, json={"ok": True, "approval_id": "a1",
-                                         "status": "pending", "expires_at": 0})
-    c = PlatformClient("https://api.test", "nk_agent_t", transport=_transport(handler))
-    c.get_approval("a1")
-    c.report_execution("a1", ok=True, result={"id": "42"})
-    assert not hasattr(c, "enqueue_approval")
-    assert not hasattr(c, "ship_audit")
-    assert seen == [("GET", "/api/agent/approvals/a1"),
-                    ("POST", "/api/agent/approvals/a1/execution")]
-
-
 def test_chat_protocol_request_shapes():
     def handler(request):
         assert request.headers["x-nakagai-chat-protocol"] == "2"

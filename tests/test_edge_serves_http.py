@@ -25,7 +25,6 @@ import pytest
 pytest.importorskip("mcp")
 
 from nakagai_edge.edge.audit import EdgeAudit
-from nakagai_edge.edge.brake import Brake
 from nakagai_edge.edge.client import PlatformClient
 from nakagai_edge.edge.runtime import build_hub, create_edge_mcp
 from nakagai_edge.edge.state import EdgeState
@@ -81,10 +80,9 @@ def _edge(tmp_path):
     client = PlatformClient("https://api.test", "t",
                             transport=httpx.MockTransport(
                                 lambda r: httpx.Response(500)))
-    hub = build_hub(state, client)
+    hub = build_hub(state)
     audit = EdgeAudit(state)
-    return create_edge_mcp(state, hub, client, audit, _Reporter(),
-                           Brake(state, hub, client, audit)), hub
+    return create_edge_mcp(state, hub, client, audit, _Reporter()), hub
 
 
 async def test_the_edge_answers_a_real_mcp_request_on_the_port_it_was_given(tmp_path):
@@ -115,8 +113,7 @@ async def test_the_edge_answers_a_real_mcp_request_on_the_port_it_was_given(tmp_
                 assert init.server_info.name == "nakagai-edge"
 
                 listed = {t.name for t in (await session.list_tools()).tools}
-                assert {"call_connector", "get_connector_status",
-                        "get_approval"} <= listed
+                assert {"call_connector", "get_connector_status"} <= listed
 
                 result = await session.call_tool("get_connector_status", {})
                 assert result.is_error is not True
@@ -137,7 +134,7 @@ def test_run_binds_the_loopback_address_and_the_port_it_was_handed(tmp_path,
     Nothing here is asserted about serving, which the test above owns. The
     serve coroutine is replaced on the instance `run()` built, so the whole of
     `run()` executes for real up to that one call and then unwinds: promotion,
-    the pidfile, the hub. `_loops` is stubbed because its five loops immediately
+    the pidfile, the hub. `_loops` is stubbed because its loops immediately
     dial a platform this test has no business standing up, and each of them is
     covered by its own module.
     """

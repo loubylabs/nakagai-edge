@@ -4,12 +4,6 @@
     config/connectors.yaml   synced from the bundle (secret-free)
     secrets/tokens/     broker OAuth tokens (the gateway's own layout)
     cache/bundle.json   last bundle + fetch metadata
-    cache/intents.json  write intents awaiting a grant or an exact broker fill
-    cache/supervised.json    positions the brake watches, and their warrants
-    cache/brake-off.json     local disarm; its presence never needs the network
-    cache/proposals-adopted.json    approval and proposal ids adopted from
-                        granted proposals, so one proposal becomes at most one
-                        local intent
     results/audit.jsonl local audit journal; it never leaves this machine
     edge.pid            the serving daemon: pid, port, start, version.
                         pid 0 once it has stopped: the claim is released,
@@ -43,22 +37,6 @@ class EdgeState:
     @property
     def meta_path(self) -> Path:
         return self.root / "cache" / "meta.json"
-
-    @property
-    def intents_path(self) -> Path:
-        return self.root / "cache" / "intents.json"
-
-    @property
-    def supervised_path(self) -> Path:
-        return self.root / "cache" / "supervised.json"
-
-    @property
-    def brake_off_path(self) -> Path:
-        return self.root / "cache" / "brake-off.json"
-
-    @property
-    def proposals_adopted_path(self) -> Path:
-        return self.root / "cache" / "proposals-adopted.json"
 
     @property
     def audit_path(self) -> Path:

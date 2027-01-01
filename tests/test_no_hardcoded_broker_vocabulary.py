@@ -8,8 +8,7 @@ stops the dependency tree from growing.
 
 A leak is not cosmetic. One broker's vocabulary compiled into the portfolio
 sweep, the quote feed and the position re-read is what made a second broker
-unsupportable: the brake would stop seeing positions while every display went
-on reporting them as guarded.
+unsupportable.
 """
 
 import pathlib
@@ -35,8 +34,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent / "nakagai_edge"
 # which walks arbitrary args on the raw `call_connector` path and genuinely
 # needs literals. And it survives as a field name of the portfolio DOCUMENT,
 # which is the web's contract until its own migration lands: portfolio.py emits
-# it and supervision.py reads it, both sourced through the map. Delete those
-# two entries when the web migration retypes the Portfolio page.
+# it, sourced through the map. Delete that entry when the web migration retypes
+# the Portfolio page.
 FORBIDDEN = {
     "get_accounts": set(),
     "get_portfolio": set(),
@@ -47,12 +46,7 @@ FORBIDDEN = {
     "average_buy_price": set(),
     "last_trade_price": set(),
     "total_value": set(),
-    # The guess-list executor.py used to try in order for an entry's fill
-    # price, beside a hand-rolled peel of Robinhood's `data` envelope. It
-    # predated the capability layer and survived it, because the layer landed
-    # in the read paths and nobody re-read the write path. `fill_price` is a
-    # canonical field now and the map says where it lives, so none of these
-    # three has a canonical twin and all three are forbidden everywhere.
+    # `fill_price` is the canonical field and the map says where it lives.
     "average_price": set(),
     "filled_price": set(),
     "execution_price": set(),
@@ -67,7 +61,7 @@ FORBIDDEN = {
     "next_cursor": set(),
     "3month": set(),
     "buying_power": {"capability.py", "edge/runtime.py"},
-    "account_number": {"config.py", "edge/portfolio.py", "edge/supervision.py"},
+    "account_number": {"config.py", "edge/portfolio.py"},
 }
 
 

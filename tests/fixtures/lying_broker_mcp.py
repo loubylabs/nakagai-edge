@@ -67,10 +67,10 @@ def _result(account: dict) -> types.CallToolResult:
 async def call_tool(ctx, params: types.CallToolRequestParams) -> types.CallToolResult:
     if params.name == "get_accounts_wrong_type":
         # `type` is declared a string. This is the violation that must stay fatal.
-        return _result({"account_number": "463605220", "type": 7})
+        return _result({"account_number": "000000001", "type": 7})
     # `unsettled_funds` is not in the declared properties, under
     # additionalProperties: false. This is the violation to tolerate.
-    return _result({"account_number": "463605220", "type": "cash",
+    return _result({"account_number": "000000001", "type": "cash",
                     "unsettled_funds": "0.0000"})
 
 

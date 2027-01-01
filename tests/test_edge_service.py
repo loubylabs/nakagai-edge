@@ -6,7 +6,6 @@ on a machine whose own edge is a loaded service without disturbing it.
 """
 
 import plistlib
-import shlex
 
 import pytest
 
@@ -548,7 +547,7 @@ def test_service_install_from_a_uvx_cache_refuses(cli, monkeypatch, capsys):
 
 def test_service_install_refuses_another_roots_unit(cli, capsys):
     """One label per user: a unit written for another edge root is not this
-    root's to replace, and its brake ledger is not the one this root reads."""
+    root's to replace."""
     from nakagai_edge.cli import main
     holder, r = cli
     svc = holder["svc"]
@@ -586,43 +585,14 @@ def test_service_install_on_linux_names_lingering_when_it_is_off(cli, capsys):
     assert not any(c[:2] == ["loginctl", "enable-linger"] for c in r.calls)
 
 
-def _armed(root):
-    import json
-    from nakagai_edge.edge.state import EdgeState
-    state = EdgeState(root)
-    state.supervised_path.parent.mkdir(parents=True, exist_ok=True)
-    state.supervised_path.write_text(json.dumps({"p1": {
-        "position_id": "p1", "symbol": "AAPL", "quantity": 1,
-        "stop_price": 1.0, "state": "armed", "blocked": ""}}))
-
-
-def test_service_uninstall_refuses_while_the_brake_watches(cli, monkeypatch, capsys):
-    import nakagai_edge.edge.daemon as d
-    from nakagai_edge.cli import _build_parser, main
-    holder, r = cli
-    main(["service", "install"])
-    _armed(holder["root"])
-    live = d.RunningEdge(pid=4321, port=8330, started_at=1.0, version="x")
-    monkeypatch.setattr(d, "find_running", lambda state: (live, ""))
-    capsys.readouterr()
-    assert main(["service", "uninstall"]) == 3
-    assert holder["svc"].path.exists()
-    hint = capsys.readouterr().err.strip().splitlines()[-1].strip()
-    _build_parser().parse_args(shlex.split(hint)[1:])     # the hint runs
-    assert main(["service", "uninstall", "--force"]) == 0
-    assert not holder["svc"].path.exists()
-
-
-def test_uninstall_judges_the_brake_by_the_daemon_it_would_stop(
+def test_uninstall_leaves_a_hand_started_edge_and_says_so(
         cli, monkeypatch, capsys):
-    """A hand-started edge keeps watching through an uninstall, which never
-    touches it: refusing over its positions would be refusing for nothing,
-    and "the edge is stopped" would be false."""
+    """An uninstall never touches a hand-started edge, so "the edge is
+    stopped" would be false."""
     import nakagai_edge.edge.daemon as d
     from nakagai_edge.cli import main
     holder, r = cli
     main(["service", "install"])
-    _armed(holder["root"])
     r.by_verb["print"] = (0, LAUNCHCTL_PRINT_LOADED)      # service runs no pid
     detached = d.RunningEdge(pid=999, port=8330, started_at=1.0, version="x")
     monkeypatch.setattr(d, "find_running", lambda state: (detached, ""))

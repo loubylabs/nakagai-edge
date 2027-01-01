@@ -4,9 +4,7 @@ Under a login service a daemon is started at every login and after every
 failed exit. So the deliberate refusals (an edge already serves the port, the
 edge is not paired) must happen first, touch nothing, and exit 0, which the
 service reads as "stay down". A second daemon that got as far as the pidfile
-would overwrite the live one's record, and one that reached
-`recover_interrupted` would mark the live brake's in-flight exit
-`outcome_unknown`.
+would overwrite the live one's record.
 """
 
 import json
@@ -23,7 +21,6 @@ def untouchable(monkeypatch):
     def boom(*a, **k):
         pytest.fail("run() got past its refusal")
     monkeypatch.setattr(runtime, "sync_once", boom)
-    monkeypatch.setattr(runtime, "recover_interrupted", boom)
     monkeypatch.setattr(runtime, "build_hub", boom)
 
 

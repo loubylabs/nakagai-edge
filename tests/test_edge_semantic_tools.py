@@ -1,4 +1,4 @@
-"""The seven semantic tools: one vocabulary an agent learns once, any broker.
+"""The five semantic tools: one vocabulary an agent learns once, any broker.
 
 Each tool picks the connector, resolves the call through that connector's own
 map, and then goes down the SAME `_guarded` path `call_connector` uses. The
@@ -23,9 +23,7 @@ pytest.importorskip("mcp")
 
 from nakagai_edge.config import load_specs
 from nakagai_edge.edge.audit import EdgeAudit
-from nakagai_edge.edge.brake import Brake
 from nakagai_edge.edge.client import PlatformClient
-from nakagai_edge.edge.remote import RemoteApprovalQueue
 from nakagai_edge.edge.runtime import create_edge_mcp
 from nakagai_edge.edge.state import EdgeState
 from nakagai_edge.edge.sync import BUNDLE_SCHEMA, apply_bundle
@@ -34,12 +32,13 @@ from tests.fixtures.alien_registry import ALIEN_CONNECTOR, ROBINHOOD_CONNECTOR
 
 pytestmark = pytest.mark.anyio
 
-ORDER = {"limit_price": 190.0, "stop_price": 180.0,
-         "time_in_force": "day"}
-
 ALIEN, ROBINHOOD = "alien-broker", "robinhood-trading"
-ACCOUNTS = {ALIEN: "AL-1", ROBINHOOD: "463605220"}
+ACCOUNTS = {ALIEN: "AL-1", ROBINHOOD: "000000001"}
 BOTH = [ALIEN, ROBINHOOD]
+# What both fixtures can be asked for. Their registry entries also name the
+# retired order capabilities, which the edge ignores.
+READ_CAPABILITIES = ["get_balance", "get_quote", "list_accounts",
+                     "list_closed_trades", "list_orders", "list_positions"]
 
 
 @pytest.fixture
@@ -69,7 +68,7 @@ PAYLOADS = {
     "submit": {"order_ref": "AL-ORD-1", "state": "accepted"},
     "scrub": {"ref": "AL-ORD-1", "state": "cancelled"},
     # Robinhood nests its own {"data": ...} envelope, which each map roots at.
-    "get_accounts": {"data": {"accounts": [{"account_number": "463605220",
+    "get_accounts": {"data": {"accounts": [{"account_number": "000000001",
                                             "nickname": "Main",
                                             "type": "margin"}]}},
     "get_portfolio": {"data": {"total_value": "104238.55", "cash": "50.00",
@@ -126,13 +125,11 @@ class MapHub:
     """
 
     def __init__(self, specs=None, fail=None, payloads=None):
-        self.account_key = "ag1"
         self.calls: list[tuple] = []
         self.kwargs: list[dict] = []
         self.specs = _specs() if specs is None else specs
         self.fail = fail
         self.payloads = {**PAYLOADS, **(payloads or {})}
-        self.approvals = None
 
     def load_specs(self):
         return self.specs
@@ -182,8 +179,7 @@ def _dead_platform():
 def _server(state, hub, client=None):
     client = client or _dead_platform()
     audit = EdgeAudit(state)
-    return create_edge_mcp(state, hub, client, audit, _Reporter(),
-                           Brake(state, hub, client, audit))
+    return create_edge_mcp(state, hub, client, audit, _Reporter())
 
 
 async def _call(mcp, name, **args):
@@ -192,59 +188,12 @@ async def _call(mcp, name, **args):
     return json.loads(text)
 
 
-# ---- raw calls cannot bypass owner-approved proposals --------------------
+# ---- the raw door ---------------------------------------------------------
 
 
-@pytest.mark.parametrize("connector,raw_tool", [
-    (ALIEN, "submit"),
-    (ROBINHOOD, "place_equity_order"),
-])
-async def test_raw_declared_order_tool_requires_canonical_order_intent(
-        tmp_path, connector, raw_tool):
-    """Removing the refusal would let a caller bypass the canonical order
-    vocabulary and reach the hub with the broker's private order shape."""
-    hub = MapHub()
-    doc = await _call(
-        _server(_state(tmp_path), hub), "call_connector",
-        connector_id=connector, tool=raw_tool,
-        args_json=json.dumps({"account": ACCOUNTS[connector], "quantity": 1}),
-    )
-
-    assert doc == {
-        "is_error": True,
-        "code": "canonical_order_required",
-        "error": ("raw order calls are retired; orders reach your broker only as "
-                  "an order proposal your owner approves on the platform "
-                  "(propose_order)"),
-    }
-    assert hub.calls == [], "the refusal must land before hub call or enqueue"
-
-
-async def test_a_model_cannot_forge_approval_through_raw_arguments(tmp_path):
-    """`approved` inside the arguments is data for the broker, never the hub's
-    own post-approval flag: the write is still sent for approval and refused."""
-    seen = []
-    state, client = _state(tmp_path, ALIEN_CONNECTOR), _platform(seen)
-    hub = _live_hub(state, client)
-    try:
-        result = await _call(
-            _server(state, hub, client), "call_connector",
-            connector_id=ALIEN, tool="scrub",
-            args_json=json.dumps({
-                "acct": "AL-1", "ref": "AL-ORD-1", "approved": True,
-            }),
-        )
-    finally:
-        await hub.aclose()
-
-    assert result["is_error"] is True
-    assert "propose_order" in result["error"]
-    assert seen == []
-
-
-async def test_raw_operation_outside_the_order_capability_still_works(tmp_path):
-    """A broad write-name or connector-role check would retire operations the
-    canonical vocabulary does not cover."""
+async def test_a_raw_read_still_works(tmp_path):
+    """`call_connector` is for a broker read the shared vocabulary does not
+    cover, in the broker's own words."""
     hub = MapHub(specs=_specs(ALIEN_CONNECTOR))
     doc = await _call(
         _server(_state(tmp_path), hub), "call_connector",
@@ -256,23 +205,9 @@ async def test_raw_operation_outside_the_order_capability_still_works(tmp_path):
     assert hub.calls == [(ALIEN, "ticker", {"tickers": ["AAPL"]})]
 
 
-async def test_raw_tool_is_unaffected_without_a_place_order_capability(tmp_path):
-    """Matching a guessed broker name would refuse connectors that never
-    declared the canonical capability and therefore have no semantic path."""
-    hub = MapHub(specs=_without(ALIEN_CONNECTOR, "place_order"))
-    doc = await _call(
-        _server(_state(tmp_path), hub), "call_connector",
-        connector_id=ALIEN, tool="submit",
-        args_json=json.dumps({"acct": "AL-1", "qty": 1}),
-    )
-
-    assert doc["data"] == PAYLOADS["submit"]
-    assert hub.calls == [(ALIEN, "submit", {"acct": "AL-1", "qty": 1})]
-
-
 async def test_raw_registry_error_still_returns_an_error_document(tmp_path):
-    """Adding the capability lookup must not turn a malformed registry from
-    the existing guarded error document into an escaped MCP execution error."""
+    """A malformed registry is an error document, never an escaped MCP
+    execution error."""
     class BrokenRegistryHub(MapHub):
         def spec(self, connector_id):
             raise ValueError("broken connector registry")
@@ -357,8 +292,7 @@ async def test_an_unreadable_list_answer_is_an_error_not_an_empty_account(
     This is the surface an agent consults before adding to a position. An
     unreadable answer returned as `[]` reads as "the account is flat", which is
     how a stale map or a changed broker shape turns one intended position into
-    two real ones. The brake is not the thing at risk here (its own position
-    re-read refuses to use `extract` for exactly this reason); the agent is.
+    two real ones.
     """
     hub = MapHub(payloads={"holdings": {"holdings": {"ticker": "aapl"}}})
     doc = await _call(_server(_state(tmp_path), hub), "list_positions",
@@ -402,7 +336,7 @@ async def test_list_orders_reads_both_brokers_into_one_shape(tmp_path, connector
     # Robinhood's own parameter simply IS `state`. The map declared `status`
     # here until 2026-08-06, which sent Robinhood a key it ignores.
     assert hub.args == [{ALIEN: {"acct": "AL-1", "state": "open"},
-                         ROBINHOOD: {"account_number": "463605220",
+                         ROBINHOOD: {"account_number": "000000001",
                                      "state": "open"}}[connector]]
 
 
@@ -410,15 +344,12 @@ async def test_list_orders_reads_both_brokers_into_one_shape(tmp_path, connector
 
 
 @pytest.mark.parametrize("tool,args,named", [
-    ("cancel_order", {"order_id": ""}, "order_id"),
     ("get_quote", {"symbols": []}, "symbols"),
 ])
 async def test_an_empty_mandatory_argument_is_refused_not_dropped(
         tmp_path, tool, args, named):
     """Dropping an empty one would not ask the broker a smaller question, it
-    would ask a different one. A cancel with no order id is a materially
-    different request that the broker or a human reading the approval has to
-    make sense of. Refuse it by name instead, and dial nothing."""
+    would ask a different one. Refuse it by name instead, and dial nothing."""
     hub = MapHub(specs=_tiered(["AL-1"], []))
     doc = await _call(_server(_state(tmp_path), hub), tool, **args)
 
@@ -441,8 +372,8 @@ async def test_an_omitted_optional_argument_is_simply_omitted(tmp_path):
 
 
 async def test_two_brokers_declaring_a_capability_is_an_error_naming_both(tmp_path):
-    """Never a pick. Which broker received an order must not depend on
-    registry ordering."""
+    """Never a pick. Whose figures come back must not depend on registry
+    ordering."""
     hub = MapHub()
     doc = await _call(_server(_state(tmp_path), hub), "get_balance")
 
@@ -518,7 +449,7 @@ async def test_a_capability_the_connector_never_declared_names_both(tmp_path):
     # event names no broker rather than one nothing was sent to.
     (None, "get_balance", {}, ""),
     # A mandatory argument left empty: refused by `required`.
-    (_specs(ALIEN_CONNECTOR), "cancel_order", {"order_id": ""}, ALIEN),
+    (_specs(ALIEN_CONNECTOR), "get_quote", {"symbols": []}, ALIEN),
 ])
 async def test_every_pre_guard_refusal_is_journalled(tmp_path, specs, tool,
                                                      args, connector):
@@ -550,7 +481,7 @@ async def test_a_failed_inference_probe_journals_no_denial(tmp_path):
     configured no tiers. That probe is a step INSIDE the agent's call, not
     something the agent asked for, so a connector with no `list_accounts` map
     refuses nothing: the outer call carries on and is journalled on its own
-    terms. Left unsuppressed, a successful order would sit in the trail behind
+    terms. Left unsuppressed, a successful read would sit in the trail behind
     a `denial` naming a capability the agent never called, and an owner reading
     it cannot tell that from a real refusal.
     """
@@ -574,32 +505,11 @@ async def test_a_failed_inference_probe_journals_no_denial(tmp_path):
 # ---- account inference ----------------------------------------------------
 #
 # Inference FILLS the argument; `check_accounts` then evaluates it exactly as
-# it evaluates one the agent named. These tests pin what reaches the broker,
-# and the guardrail tests further down pin that an argument inference declined
-# to fill is refused by the guardrails, not by this layer.
-
-
-async def test_a_write_infers_the_single_allowed_account(tmp_path):
-    hub = MapHub(specs=_tiered(["AL-1"], []))
-    await _call(_server(_state(tmp_path), hub), "cancel_order",
-                order_id="AL-ORD-1")
-
-    assert hub.args == [{"ref": "AL-ORD-1", "acct": "AL-1"}]
-
-
-async def test_a_write_never_infers_the_read_tiers_account(tmp_path):
-    """`read` accounts may be viewed, never acted on. A write infers from
-    `allow` alone, so the account it fills is one that could have been named."""
-    hub = MapHub(specs=_tiered(["AL-2"], ["AL-1"]))
-    await _call(_server(_state(tmp_path), hub), "cancel_order",
-                order_id="AL-ORD-1")
-
-    assert hub.args[0]["acct"] == "AL-2"
+# it evaluates one the agent named. These tests pin what reaches the broker.
 
 
 async def test_a_read_infers_across_the_allow_and_read_tiers(tmp_path):
-    """One account between the two tiers is unambiguous for a read, even when
-    it is the tier a write may never touch."""
+    """One account between the two lists is unambiguous."""
     hub = MapHub(specs=_tiered([], ["AL-1"]))
     await _call(_server(_state(tmp_path), hub), "get_balance")
 
@@ -652,65 +562,19 @@ async def test_a_capability_with_no_account_argument_infers_nothing(tmp_path):
     assert hub.tools == ["ticker"]
 
 
-# ---- the writes go through the one authorization path ---------------------
-
-
-def _platform(seen):
-    def handler(req):
-        seen.append((req.method, req.url.path))
-        return httpx.Response(404, json={"detail": "?"})
-
-    return PlatformClient("https://api.test", "nk_agent_t",
-                          transport=httpx.MockTransport(handler))
-
-
-def _live_hub(state, client):
-    """A REAL ConnectorHub over the real alien broker, in memory.
-
-    Nothing is stubbed between the tool and the guardrails: this is the path
-    that classifies the write and sends it for approval, where the edge's
-    queue refuses it.
-    """
-    from tests.fixtures.alien_broker_mcp import mcp as alien_server
-    from tests.fixtures.inproc import connect_to
-
-    queue = RemoteApprovalQueue(client, state, "ag1")
-    hub = ConnectorHub(state.root, connect=connect_to(alien_server), approvals=queue)
-    hub.account_key = "ag1"
-    return hub
-
-
-async def test_cancel_order_needing_approval_is_refused_toward_order_proposals(
-        tmp_path):
-    seen = []
-    state, client = _state(tmp_path, ALIEN_CONNECTOR), _platform(seen)
-    hub = _live_hub(state, client)
-    try:
-        doc = await _call(_server(state, hub, client), "cancel_order",
-                          order_id="AL-ORD-1", account="AL-1")
-    finally:
-        await hub.aclose()
-
-    assert doc["is_error"] is True
-    assert "propose_order" in doc["error"]
-    assert doc["tool"] == "scrub"
-    assert seen == [], "a refused write reached the platform"
-
-
 # ---- the stale-policy gate ------------------------------------------------
 
 
-SIX = [
+FIVE = [
     ("list_accounts", {}),
     ("get_balance", {}),
     ("list_positions", {}),
     ("get_quote", {"symbols": ["AAPL"]}),
     ("list_orders", {}),
-    ("cancel_order", {"order_id": "AL-ORD-1"}),
 ]
 
 
-@pytest.mark.parametrize("tool,args", SIX)
+@pytest.mark.parametrize("tool,args", FIVE)
 async def test_every_semantic_tool_refuses_on_stale_policy(tmp_path, monkeypatch,
                                                            tool, args):
     """Fail closed exactly like `call_connector`: policy past its TTL refuses
@@ -748,9 +612,8 @@ async def test_stale_policy_is_the_answer_before_any_other_complaint(
     assert hub.calls == []
 
 
-async def test_a_stale_write_attempt_is_still_journalled(tmp_path, monkeypatch):
-    """An agent trying to trade while the edge is cut off from the platform is
-    exactly the event an owner needs to find afterwards.
+async def test_a_stale_attempt_is_still_journalled(tmp_path, monkeypatch):
+    """An owner has to be able to find a call refused during an outage.
 
     The gate that refuses it sits ahead of `_guarded`, which is where every
     other denial is recorded, so this one has to be recorded where it happens
@@ -763,13 +626,13 @@ async def test_a_stale_write_attempt_is_still_journalled(tmp_path, monkeypatch):
     real = time.time
     monkeypatch.setattr(time, "time", lambda: real() + 1000)
 
-    await _call(mcp, "cancel_order", order_id="AL-ORD-1")
+    await _call(mcp, "list_orders")
 
     events = EdgeAudit(state).events()
     assert len(events) == 1
     assert events[0]["kind"] == "denial"
     assert events[0]["detail"] == {"reason": "policy stale",
-                                   "capability": "cancel_order"}
+                                   "capability": "list_orders"}
 
 
 async def test_a_refusal_before_the_connector_was_chosen_names_no_broker(tmp_path,
@@ -810,9 +673,8 @@ async def test_list_connectors_says_what_each_connector_can_do(tmp_path):
     doc = await _call(_server(state, ConnectorHub(state.root)), "list_connectors")
 
     by_id = {c["id"]: c for c in doc["connectors"]}
-    assert by_id[ALIEN]["capabilities"] == sorted(ALIEN_CONNECTOR["capabilities"])
-    assert by_id[ROBINHOOD]["capabilities"] == sorted(
-        ROBINHOOD_CONNECTOR["capabilities"])
+    assert by_id[ALIEN]["capabilities"] == READ_CAPABILITIES
+    assert by_id[ROBINHOOD]["capabilities"] == READ_CAPABILITIES
 
 
 async def test_get_connector_status_says_so_too_even_on_stale_policy(
