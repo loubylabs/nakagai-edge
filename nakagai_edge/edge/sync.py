@@ -9,7 +9,9 @@ step earlier."""
 
 import json
 import logging
+import os
 import time
+from pathlib import Path
 
 import httpx
 import yaml
@@ -52,14 +54,21 @@ def apply_bundle(state: EdgeState, bundle: dict, etag: str) -> None:
             f"schema {BUNDLE_SCHEMA}. Upgrade the platform, or pin an older "
             f"nakagai-edge. Refusing to act on a policy it cannot fully "
             f"read is the same rule the policy TTL enforces.")
-    reg_path = state.root / "config" / "connectors.yaml"
-    reg_path.parent.mkdir(parents=True, exist_ok=True)
     connectors_doc = bundle.get("connectors") or {"connectors": []}
-    reg_path.write_text(yaml.safe_dump(_edge_connectors_doc(state, connectors_doc),
-                                       sort_keys=False))
-    state.bundle_path.parent.mkdir(parents=True, exist_ok=True)
-    state.bundle_path.write_text(json.dumps(bundle))
+    _write(state.root / "config" / "connectors.yaml",
+           yaml.safe_dump(_edge_connectors_doc(state, connectors_doc), sort_keys=False))
+    _write(state.bundle_path, json.dumps(bundle))
     _stamp(state, etag)
+
+
+def _write(path: Path, text: str) -> None:
+    """Replace `path` whole. The hub and the reporters read these files while
+    the syncer writes them, and a half-written registry reads as no connectors
+    at all. The pid keeps a CLI sync off the daemon's temporary file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
 
 
 def _edge_connectors_doc(state: EdgeState, connectors_doc: dict) -> dict:
@@ -111,8 +120,7 @@ def _stamp(state: EdgeState, etag: str) -> None:
     here at all means the platform answered with policy this edge can read, and
     that is exactly the condition an earlier refusal was waiting on.
     """
-    state.meta_path.parent.mkdir(parents=True, exist_ok=True)
-    state.meta_path.write_text(json.dumps({"etag": etag, "fetched_at": time.time()}))
+    _write(state.meta_path, json.dumps({"etag": etag, "fetched_at": time.time()}))
 
 
 def _record_schema_error(state: EdgeState, reason: str) -> None:
@@ -131,8 +139,7 @@ def _record_schema_error(state: EdgeState, reason: str) -> None:
     doc = meta(state)
     doc["schema_error"] = reason
     doc["schema_error_at"] = time.time()
-    state.meta_path.parent.mkdir(parents=True, exist_ok=True)
-    state.meta_path.write_text(json.dumps(doc))
+    _write(state.meta_path, json.dumps(doc))
 
 
 def meta(state: EdgeState) -> dict:

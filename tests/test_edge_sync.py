@@ -38,6 +38,27 @@ def test_apply_bundle_writes_registry_and_meta(tmp_path):
     assert meta(s)["etag"] == "v1"
 
 
+def test_a_reader_during_a_sync_sees_the_whole_old_file(tmp_path, monkeypatch):
+    """The hub reads the registry while the syncer writes it. Written in place,
+    it is empty for an instant, and an empty registry means no connectors."""
+    s = EdgeState(tmp_path)
+    apply_bundle(s, BUNDLE, "v1")
+    before = {p: p.read_text() for p in (
+        tmp_path / "config" / "connectors.yaml", s.bundle_path, s.meta_path)}
+    seen = {}
+    replace = sync.os.replace
+
+    def watched(tmp, path):
+        seen[path] = path.read_text()
+        replace(tmp, path)
+
+    monkeypatch.setattr(sync.os, "replace", watched)
+    apply_bundle(s, {**BUNDLE, "bundle_version": "v2"}, "v2")
+    assert seen == before
+    assert cached_bundle(s)["bundle_version"] == "v2"
+    assert not list(tmp_path.rglob("*.tmp"))
+
+
 def test_server_edge_version_reads_the_cached_bundle(tmp_path):
     """The one thing `status` needs to answer the skew question: which
     nakagai-edge the platform was built against, read off the last bundle
