@@ -9,6 +9,12 @@ It reads from your broker and never writes to it. Your accounts, balances,
 positions, orders and closed trades come in, and the edge sends no order (see
 "Your broker is read-only" for how it tells a read from a write).
 
+## Release notes: 0.12.1
+
+A read that happened while the edge saved a new policy could find no connectors
+for a moment. The edge now replaces each policy file in one step. Nothing else
+changed.
+
 ## Release notes: 0.12.0
 
 **The edge no longer places orders.** The whole order path is gone: order

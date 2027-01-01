@@ -13,16 +13,16 @@ def test_the_release_version_agrees_everywhere():
     pyproject = tomllib.loads((root / "pyproject.toml").read_text())
     project = pyproject["project"]
 
-    assert project["version"] == "0.12.0"
+    assert project["version"] == "0.12.1"
 
     lock = (root / "uv.lock").read_text()
     readme = (root / "README.md").read_text()
-    assert 'name = "nakagai-edge"\nversion = "0.12.0"' in lock
-    assert "## Release notes: 0.12.0" in readme
+    assert 'name = "nakagai-edge"\nversion = "0.12.1"' in lock
+    assert "## Release notes: 0.12.1" in readme
 
     ci_path = root / ".github" / "workflows" / "ci.yml"
     if ci_path.exists():
-        assert "version('nakagai-edge') == '0.12.0'" in ci_path.read_text()
+        assert "version('nakagai-edge') == '0.12.1'" in ci_path.read_text()
     else:
         excluded = pyproject["tool"]["hatch"]["build"]["targets"]["sdist"]["exclude"]
         assert ".github" in excluded
