@@ -1,6 +1,7 @@
 """Bundle sync: registry lands on disk, 304 refreshes freshness, staleness
 fails closed, and a bundle this edge cannot fully read is refused outright."""
 
+import json
 import logging
 import time
 
@@ -12,9 +13,14 @@ from nakagai_edge.edge.client import PlatformClient
 from nakagai_edge.edge.state import EdgeState
 import nakagai_edge.edge.sync as sync
 from nakagai_edge.edge.sync import (BUNDLE_SCHEMA, BundleSchemaError, apply_bundle,
-                               cached_bundle, fetched_at, meta, policy_fresh,
-                               public_key, schema_error, server_edge_version,
-                               sync_once)
+                               fetched_at, meta, policy_fresh, schema_error,
+                               server_edge_version, sync_once)
+
+
+def cached_bundle(state):
+    path = state.bundle_path
+    return json.loads(path.read_text()) if path.exists() else None
+
 
 BUNDLE = {"bundle_version": "v1", "schema_version": 2,
           "connectors": {"connectors": [{"id": "demo", "kind": "mcp-http",
@@ -30,7 +36,6 @@ def test_apply_bundle_writes_registry_and_meta(tmp_path):
     assert reg["connectors"][0]["id"] == "demo"
     assert cached_bundle(s)["bundle_version"] == "v1"
     assert meta(s)["etag"] == "v1"
-    assert public_key(s) == "PUBKEY"
 
 
 def test_server_edge_version_reads_the_cached_bundle(tmp_path):
@@ -185,10 +190,8 @@ def test_apply_bundle_unpaired_writes_registry_unchanged(tmp_path):
 #
 # ConnectorSpec reaches the platform through PyPI, and pydantic ignores
 # unknown fields, so an edge one release ahead of the platform would read an
-# older bundle cleanly and quietly lose whatever the new shape carries: the
-# capability map that builds a stop's exit order, for one. Every supervised
-# position would then be recorded as unguarded while every display still
-# called it guarded. These tests pin the refusal, and pin that the refusal
+# older bundle cleanly and quietly lose whatever the new shape carries.
+# These tests pin the refusal, and pin that the refusal
 # leaves fetched_at alone, because not stamping is the entire mechanism: the
 # TTL then fails every connector call closed within POLICY_TTL_S.
 
@@ -260,7 +263,6 @@ def test_a_refused_bundle_leaves_the_previous_registry_untouched(tmp_path):
     reg = yaml.safe_load((tmp_path / "config" / "connectors.yaml").read_text())
     assert reg["connectors"][0]["id"] == "demo"
     assert cached_bundle(s)["bundle_version"] == "v1"
-    assert public_key(s) == "PUBKEY"
     assert meta(s)["etag"] == "v1"
     assert fetched_at(s) == before
 

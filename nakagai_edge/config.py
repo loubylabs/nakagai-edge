@@ -15,13 +15,21 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from nakagai_edge._env import read_env_ref
-from nakagai_edge.capability import (CANONICAL_ORDER_ENUMS, CANONICAL_SPANS, CAPABILITIES, OUTBOUND_ORDER_FIELDS,
-                                     OUTBOUND_TYPES, PAGED, Capability, CapabilityError)
+from nakagai_edge.capability import (CANONICAL_SPANS, CAPABILITIES, PAGED,
+                                     Capability, CapabilityError)
 from nakagai_edge.slug import safe_slug
 
-# Verb prefixes that mark a downstream tool as state-changing when the server
-# gives us no readOnlyHint. Deliberately broad: a false "write" costs a config
-# line, a false "read" can place an order.
+# The platform, as the edge dials it. edge/sync.py rewrites this one registry
+# entry to point at the real platform with the agent's own bearer token.
+PLATFORM_CONNECTOR = "nakagai-mcp"
+
+# Capabilities this package no longer has. A registry may still name them, so
+# they are dropped at parse time rather than refused as unknown: refusing would
+# stop every read on that broker over a map nothing here can use.
+RETIRED_CAPABILITIES = frozenset(("place_order", "cancel_order"))
+
+# Verb prefixes that mark a platform tool as state-changing when the server
+# gives us no readOnlyHint. Every other connector is judged by guardrails.py.
 DEFAULT_WRITE_PREFIXES = [
     "place_", "cancel_", "update_", "create_", "add_", "remove_", "delete_",
     "set_", "follow_", "unfollow_", "buy_", "sell_", "submit_", "modify_",
@@ -76,27 +84,28 @@ class ToolFilter(BaseModel):
 
 
 class AccountFilter(BaseModel):
-    """Restrict which brokerage accounts a connector may act on.
+    """Restrict which brokerage accounts a connector may read.
 
-    Two tiers. `allow` is full access: reads and writes alike. `read` is the
-    display tier: a read-classified call may name the account, a write never
-    may. Numbers, not actions. Both empty leaves reads unrestricted, and a
-    `role: broker` connector then takes no write: no account is confirmed.
+    `allow` and `read` are the owner's two labels, and the portfolio document
+    carries them as `tier`. Both permit reads and nothing more. Both empty
+    leaves reads unrestricted.
     """
-    allow: list[str] = Field(default_factory=list)  # full-access tier
-    read: list[str] = Field(default_factory=list)   # read-only tier
-    require_account_arg: bool = True  # a write must NAME an account when tiers exist
+    allow: list[str] = Field(default_factory=list)
+    read: list[str] = Field(default_factory=list)
     arg_names: list[str] = Field(
         default_factory=lambda: ["account_number", "account_id", "account"])
 
 
 class ApprovalConfig(BaseModel):
-    require_for: list[str] = Field(default_factory=list)  # globs needing a human
-    ttl_s: int = 900
+    # Globs needing a human. There is no approval to wait for here, so a match
+    # is denied.
+    require_for: list[str] = Field(default_factory=list)
 
 
 class GuardrailsConfig(BaseModel):
     tools: ToolFilter = Field(default_factory=ToolFilter)
+    # Of these five, only `write_tools` is read for a broker. The rest speak for
+    # the platform connector alone: see guardrails.classify_write.
     allow_writes: bool = False
     write_prefixes: list[str] = Field(default_factory=lambda: list(DEFAULT_WRITE_PREFIXES))
     read_only_tools: list[str] = Field(default_factory=list)   # globs forced to "read"
@@ -131,6 +140,15 @@ class ConnectorSpec(BaseModel):
         # Doubles as path safety: the id names a token file under secrets/.
         return safe_slug(v, label="connector id")
 
+    @field_validator("capabilities", mode="before")
+    @classmethod
+    def _retired_names_are_ignored(cls, v):
+        """Before parsing, so a stale map's own shape cannot fail it either."""
+        if not isinstance(v, dict):
+            return v
+        return {name: cap for name, cap in v.items()
+                if name not in RETIRED_CAPABILITIES}
+
     @field_validator("capabilities")
     @classmethod
     def _names_are_in_the_vocabulary(cls, v: dict) -> dict:
@@ -157,18 +175,6 @@ class ConnectorSpec(BaseModel):
         map with no `symbol` path does not fail loudly: the sweep keeps
         producing position rows that simply have no symbol on them, under a
         connector that looks perfectly configured.
-
-        A position that cannot be named is absent from `held_quantities` AND
-        absent from `unreadable()`, because both key off the symbol. That is
-        the one combination `reconcile` reads as "the account answered and this
-        position is not in it", so the record is RELEASED, which is TERMINAL:
-        the brake stops watching a live position, while the portfolio document
-        still shows the row under the broker's own key and every display looks
-        normal. One omitted line of connector config does that to every
-        position on the connector, silently.
-
-        `place_order` and `cancel_order` require nothing (they are written, not
-        read), so a map for either parses with no `fields` at all.
         """
         broken = []
         for name in sorted(v):
@@ -223,78 +229,6 @@ class ConnectorSpec(BaseModel):
                 raise ValueError(
                     f"connector {cid!r} declares unsupported canonical span "
                     f"values on {name}: {', '.join(unknown)}")
-        return v
-
-    @field_validator("capabilities")
-    @classmethod
-    def _order_args_are_mapped(cls, v: dict, info) -> dict:
-        """A declared `place_order` must say where every order field goes.
-
-        The twin of `_required_fields_are_mapped`, on the ARGUMENT side. That
-        one closed this hole for the fields a capability READS; this one closes
-        it for the keys `place_order` WRITES, and the consequence here is worse.
-
-        `warrant.configured()` needs every one of its entry fields before an entry
-        can be read at all, and nothing downstream complains when they are not
-        there. A map declaring three of the five parses, places real orders,
-        and then `read_entry` returns None for every one of them, so
-        `executor.supervise` returns early: no ledger record, no `blocked`
-        reason, no anomaly, and no audit line. The position is absent from
-        `get_open_risk` entirely, while the Portfolio page still lists it and
-        the brake is not watching it. Nothing anywhere says why, which is what
-        makes parse time the only place to catch it.
-
-        Scoped to `place_order` alone. The fields are what an order IS, so a
-        connector serving quotes or positions and no orders declares no
-        `place_order` and parses untouched.
-        """
-        cap = v.get("place_order")
-        if cap is None:
-            return v
-        missing = [field for field in OUTBOUND_ORDER_FIELDS if field not in cap.args]
-        if missing:
-            cid = (info.data or {}).get("id", "?")
-            raise ValueError(
-                f"connector {cid!r} declares place_order but maps no argument "
-                f"key for {', '.join(missing)}; all of "
-                f"{', '.join(OUTBOUND_ORDER_FIELDS)} must be mapped or the edge cannot "
-                f"read back the orders it places, and every position opened "
-                f"through this connector goes unsupervised and unreported")
-        return v
-
-    @field_validator("capabilities")
-    @classmethod
-    def _order_outbound_types_are_declared(cls, v: dict, info) -> dict:
-        cap = v.get("place_order")
-        if cap is None:
-            return v
-        missing = [field for field in OUTBOUND_ORDER_FIELDS
-                   if field not in cap.outbound_types]
-        unknown = sorted(set(cap.outbound_types.values()) - OUTBOUND_TYPES)
-        cid = (info.data or {}).get("id", "?")
-        if missing:
-            raise ValueError(
-                f"connector {cid!r} declares place_order but no outbound type for "
-                f"{', '.join(missing)}")
-        if unknown:
-            raise ValueError(
-                f"connector {cid!r} declares unsupported outbound types: "
-                f"{', '.join(unknown)}")
-        return v
-
-    @field_validator("capabilities")
-    @classmethod
-    def _order_enum_values_are_closed(cls, v: dict, info) -> dict:
-        cap = v.get("place_order")
-        if cap is None:
-            return v
-        cid = (info.data or {}).get("id", "?")
-        for field, allowed in CANONICAL_ORDER_ENUMS.items():
-            unknown = sorted(set(cap.values.get(field) or {}) - allowed)
-            if unknown:
-                raise ValueError(
-                    f"connector {cid!r} declares unsupported canonical {field} "
-                    f"values: {', '.join(unknown)}")
         return v
 
     @model_validator(mode="after")

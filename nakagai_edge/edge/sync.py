@@ -15,6 +15,7 @@ import httpx
 import yaml
 
 from nakagai_edge._env import AGENT_TOKEN_ENV
+from nakagai_edge.config import PLATFORM_CONNECTOR
 from nakagai_edge.edge.client import EdgeClientError, PlatformClient
 from nakagai_edge.edge.state import EdgeState
 
@@ -38,10 +39,7 @@ def apply_bundle(state: EdgeState, bundle: dict, etag: str) -> None:
     # Why a gate at all: ConnectorSpec reaches the platform through PyPI, and
     # pydantic ignores unknown fields, so an edge one release ahead of the
     # platform would parse an older bundle cleanly and silently drop whatever
-    # the new shape carries. Losing the capability map that builds a stop's
-    # exit order would record every supervised position as unguarded while
-    # every display still called it guarded: a live position keeping its stop
-    # on screen and losing it in fact. Refusing beats half-understanding.
+    # the new shape carries. Refusing beats half-understanding.
     version = bundle.get("schema_version")
     if version != BUNDLE_SCHEMA:
         # The missing-field case is the one that will actually happen, since a
@@ -84,7 +82,7 @@ def _edge_connectors_doc(state: EdgeState, connectors_doc: dict) -> dict:
         new_entries = []
         changed = False
         for entry in entries:
-            if isinstance(entry, dict) and entry.get("id") == "nakagai-mcp":
+            if isinstance(entry, dict) and entry.get("id") == PLATFORM_CONNECTOR:
                 entry = dict(entry)
                 # Trailing slash matters: the platform mounts at /mcp/, and the
                 # bare path 307s there with an http:// Location behind Fly's
@@ -144,20 +142,6 @@ def meta(state: EdgeState) -> dict:
         return json.loads(state.meta_path.read_text())
     except (json.JSONDecodeError, OSError):
         return {}
-
-
-def cached_bundle(state: EdgeState) -> dict | None:
-    if not state.bundle_path.exists():
-        return None
-    try:
-        return json.loads(state.bundle_path.read_text())
-    except (json.JSONDecodeError, OSError):
-        return None
-
-
-def public_key(state: EdgeState) -> str:
-    bundle = cached_bundle(state) or {}
-    return bundle.get("signing_public_key", "")
 
 
 def fetched_at(state: EdgeState) -> float:

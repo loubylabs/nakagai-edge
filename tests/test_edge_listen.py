@@ -1,7 +1,7 @@
 """The channel listener: hold the line, emit owner messages, never hurt the bucket.
 
-The listener shares one per-agent rate-limit bucket with the trade executor and
-the stop-loss brake, so the pacing tests here are trading-safety tests. The
+The listener shares one per-agent rate-limit bucket with the daemon's
+policy sync and reports, so the pacing tests here protect both. The
 cursor tests are message-loss tests: a cursor saved past an unemitted owner
 message is exactly the silent drop this feature exists to remove.
 """
@@ -477,7 +477,7 @@ def test_catchup_stops_at_the_request_ceiling_and_still_delivers(tmp_path):
 
 def test_pacing_holds_the_request_rate_when_the_server_answers_instantly(tmp_path):
     """The guarantee must not depend on the server actually holding. If it ever
-    returns empty promptly, an unpaced loop would 429 the trade executor."""
+    returns empty promptly, an unpaced loop would 429 the daemon."""
     clock = Clock()
     slept = []
     CursorStore(tmp_path).save(1)

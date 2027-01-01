@@ -640,7 +640,7 @@ def _service_daemon(edge_root, tmp_path, monkeypatch, *, started_at=None,
 
 def test_setup_leaves_a_healthy_service_alone(
         edge_root, tmp_path, monkeypatch, capsys):
-    """A re-run must not bounce the edge (and the brake) for nothing."""
+    """A re-run must not bounce the edge for nothing."""
     import nakagai_edge.edge.daemon as d
     _, _, calls = _service_daemon(edge_root, tmp_path, monkeypatch)
     _must_not_serve_here(monkeypatch)
@@ -680,8 +680,7 @@ def test_setup_restarts_a_healthy_service_after_a_fresh_login(
 def test_setup_restarts_a_service_daemon_that_is_not_current(
         edge_root, tmp_path, monkeypatch, capsys, why):
     """The daemon reads the agent token and its code once, at start. One
-    that started before the pairing (a re-pair, or the brake hint's
-    `setup --force` after one) or runs older code (`uv tool upgrade` then
+    that started before the pairing (a re-pair) or runs older code (`uv tool upgrade` then
     `setup`) is not "already running": it is the wrong edge."""
     import nakagai_edge.edge.daemon as d
     over = {"older than the pairing": {"started_at": 1.0},
@@ -790,29 +789,6 @@ def test_setup_foreground_fails_when_run_refuses(
 
     assert edge_main(["setup", "--platform", "http://platform.test",
                       "--foreground"]) != 0
-
-
-def test_setup_brake_refusal_names_a_flag_setup_has(
-        edge_root, tmp_path, monkeypatch, capsys):
-    import shlex
-
-    import nakagai_edge.edge.daemon as d
-    from nakagai_edge.cli import _build_parser
-    state = _ready_edge(edge_root, monkeypatch)
-    state.supervised_path.parent.mkdir(parents=True, exist_ok=True)
-    state.supervised_path.write_text(json.dumps({"p1": {
-        "position_id": "p1", "symbol": "AAPL", "quantity": 1,
-        "stop_price": 1.0, "state": "armed", "blocked": ""}}))
-    _, calls = _service_here(tmp_path, monkeypatch)
-    _must_not_serve_here(monkeypatch)
-    live = d.RunningEdge(pid=4242, port=8330, started_at=1.0, version="x")
-    monkeypatch.setattr(d, "find_running", lambda st: (live, ""))
-
-    assert edge_main(["setup", "--platform", "http://platform.test"]) == 3
-    hint = capsys.readouterr().err.strip().splitlines()[-1].strip()
-    assert hint == "nakagai-edge setup --force"
-    assert _build_parser().parse_args(shlex.split(hint)[1:]).force is True
-    assert _acts(calls) == []
 
 
 def test_setup_foreground_serves_here_and_installs_nothing(

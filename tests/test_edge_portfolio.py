@@ -15,10 +15,9 @@ import yaml
 from nakagai_edge.config import ConnectorSpec, load_specs
 from nakagai_edge.edge.client import PlatformClient
 from nakagai_edge.edge.portfolio import (
-    PortfolioReporter, broker_specs, connector_snapshot, mark_guarded,
+    PortfolioReporter, broker_specs, connector_snapshot,
     tiered_accounts)
 from nakagai_edge.edge.state import EdgeState
-from nakagai_edge.edge.supervision import record
 from tests.fixtures.alien_registry import ALIEN_CONNECTOR, ROBINHOOD_CONNECTOR
 
 pytestmark = pytest.mark.anyio
@@ -38,18 +37,18 @@ def _spec(**over):
                 guardrails={"tools": {"allow": ["get_*"]},
                             "read_only_tools": ["get_*"],
                             "accounts": {"allow": ["000000001"],
-                                         "read": ["5QU41901"]}})
+                                         "read": ["0AA00002"]}})
     base.update(over)
     return ConnectorSpec(**base)
 
 
 ACCOUNTS = {"accounts": [
-    {"account_number": "5QU41901", "type": "margin", "is_default": True},
+    {"account_number": "0AA00002", "type": "margin", "is_default": True},
     {"account_number": "000000001", "type": "cash", "nickname": "Agentic"},
 ]}
 # What list_accounts extracts from ACCOUNTS. tiered_accounts is handed the
 # normalized rows, not the broker's, so it keys off `account`.
-LISTED = [{"account": "5QU41901", "type": "margin"},
+LISTED = [{"account": "0AA00002", "type": "margin"},
           {"account": "000000001", "type": "cash", "nickname": "Agentic"}]
 PORTFOLIO = {"total_value": "1000", "cash": "1000", "currency": "USD",
              "day_pnl": "-12.50",
@@ -66,7 +65,6 @@ class FakeHub:
     responses prove the map is actually being followed."""
 
     def __init__(self, responses):
-        self.account_key = "ag1"
         self.responses = responses
         self.calls = []
 
@@ -88,7 +86,6 @@ class FlatHub:
     Robinhood-shaped payload is missing the node its map names."""
 
     def __init__(self, responses):
-        self.account_key = "ag1"
         self.responses, self.calls = responses, []
 
     async def call(self, connector_id, tool, args, **kw):
@@ -102,10 +99,10 @@ def _hub_ok():
         ("get_portfolio", "000000001"): PORTFOLIO,
         ("get_equity_positions", "000000001"): POSITIONS,
         ("get_equity_orders", "000000001"): {"orders": []},
-        ("get_portfolio", "5QU41901"): {"total_value": "2500", "cash": "100",
+        ("get_portfolio", "0AA00002"): {"total_value": "2500", "cash": "100",
                                            "day_pnl": "25"},
-        ("get_equity_positions", "5QU41901"): {"positions": []},
-        ("get_equity_orders", "5QU41901"): {"orders": []},
+        ("get_equity_positions", "0AA00002"): {"positions": []},
+        ("get_equity_orders", "0AA00002"): {"orders": []},
     })
 
 
@@ -114,7 +111,7 @@ def _hub_ok():
 def test_tiered_accounts_unions_both_tiers_with_their_labels():
     got = tiered_accounts(_spec(), LISTED)
     by_num = {a["account"]: tier for a, tier in got}
-    assert by_num == {"000000001": "full", "5QU41901": "read"}
+    assert by_num == {"000000001": "full", "0AA00002": "read"}
 
 
 def test_no_account_lists_means_every_listed_account_at_full_tier():
@@ -122,12 +119,12 @@ def test_no_account_lists_means_every_listed_account_at_full_tier():
                           "read_only_tools": ["get_*"]})
     got = tiered_accounts(s, LISTED)
     assert [(a["account"], t) for a, t in got] == [
-        ("5QU41901", "full"), ("000000001", "full")]
+        ("0AA00002", "full"), ("000000001", "full")]
 
 
 def test_a_configured_account_the_broker_did_not_list_is_still_fetched():
     got = tiered_accounts(_spec(), [])
-    assert {a["account"] for a, _ in got} == {"000000001", "5QU41901"}
+    assert {a["account"] for a, _ in got} == {"000000001", "0AA00002"}
 
 
 # ---- assembly ------------------------------------------------------------
@@ -140,7 +137,7 @@ async def test_connector_snapshot_carries_totals_positions_and_tiers():
     assert agentic["tier"] == "full" and agentic["nickname"] == "Agentic"
     assert agentic["portfolio"]["total_value"] == "1000"
     assert agentic["positions"][0]["symbol"] == "SPY"
-    margin = by_num["5QU41901"]
+    margin = by_num["0AA00002"]
     assert margin["tier"] == "read"
     assert margin["portfolio"]["total_value"] == "2500"
     assert margin["positions"] == []
@@ -224,11 +221,11 @@ async def test_an_orders_failure_keeps_the_readable_position_as_risk_evidence():
 
 async def test_one_accounts_failure_does_not_blank_its_siblings():
     hub = _hub_ok()
-    hub.responses[("get_portfolio", "5QU41901")] = RuntimeError("broker hiccup")
+    hub.responses[("get_portfolio", "0AA00002")] = RuntimeError("broker hiccup")
     entry = await connector_snapshot(hub, _spec())
     by_num = {a["account_number"]: a for a in entry["accounts"]}
-    assert "broker hiccup" in by_num["5QU41901"]["error"]
-    assert by_num["5QU41901"]["portfolio"] == {}
+    assert "broker hiccup" in by_num["0AA00002"]["error"]
+    assert by_num["0AA00002"]["portfolio"] == {}
     assert by_num["000000001"]["portfolio"]["total_value"] == "1000"
     assert by_num["000000001"]["error"] == ""
 
@@ -312,9 +309,7 @@ async def test_a_connector_missing_a_capability_reports_the_error():
 
 async def test_a_position_whose_quantity_is_unreadable_keeps_its_symbol():
     """The row stays, named, with no `quantity`. Dropping it would read as a
-    position that closed, and the brake releases what it cannot see: a live
-    position would silently lose its stop. supervision.unreadable() exists to
-    tell those two apart, and this is the shape it reads."""
+    position that closed."""
     hub = _alien_hub(holdings={"holdings": [
         {"ticker": "spy", "qty": "many"},
         {"ticker": "aapl", "qty": "25"}]})
@@ -433,88 +428,6 @@ async def test_an_absent_balance_capability_is_unsupported():
     assert "get_balance unsupported" in row["error"]
 
 
-# ---- the guarded marker ---------------------------------------------------
-
-EXPIRY = 4_102_444_800.0        # 2100-01-01, an epoch float like a real warrant
-
-
-def _supervised(edge_state, **ledger_fields):
-    rec = {"position_id": "ap_1", "symbol": "SPY", "connector_id": "robinhood-trading",
-           "account": "000000001", "direction": "long", "entry_price": 480.0,
-           "stop": 460.0, "entry_qty": 10.0, "confirmed_qty": 10.0,
-           "state": "armed", "warrant": {"trigger": {"type": "price_below",
-                                                      "level": 460.0},
-                                         "expires_at": EXPIRY}}
-    rec.update(ledger_fields)
-    record(edge_state, rec)
-
-
-def _connectors_with_one_position():
-    return [{"id": "robinhood-trading", "error": "", "accounts": [
-        {"account_number": "000000001", "positions": [{"symbol": "SPY"}]}]}]
-
-
-def test_mark_guarded_tags_an_armed_warranted_position(tmp_path):
-    state = EdgeState(tmp_path)
-    _supervised(state)
-    out = mark_guarded(state, _connectors_with_one_position())
-    assert out[0]["accounts"][0]["positions"][0]["guarded"] is True
-
-
-def test_mark_guarded_is_false_with_no_ledger_entry(tmp_path):
-    state = EdgeState(tmp_path)
-    out = mark_guarded(state, _connectors_with_one_position())
-    assert out[0]["accounts"][0]["positions"][0]["guarded"] is False
-
-
-def test_mark_guarded_is_false_for_an_unguarded_ledger_entry(tmp_path):
-    """A record without a warrant must not read as guarded: this marker's
-    whole purpose is to make that gap visible, not hide it."""
-    state = EdgeState(tmp_path)
-    _supervised(state, warrant=None, state="unguarded")
-    out = mark_guarded(state, _connectors_with_one_position())
-    assert out[0]["accounts"][0]["positions"][0]["guarded"] is False
-
-
-def test_mark_guarded_is_a_no_op_on_an_empty_ledger(tmp_path):
-    state = EdgeState(tmp_path)
-    connectors = [{"id": "robinhood-trading", "error": "", "accounts": []}]
-    assert mark_guarded(state, connectors) == connectors
-
-
-def test_mark_guarded_tags_false_under_a_global_disarm(tmp_path):
-    """Fix round 1: an armed, warranted record must still read unguarded once
-    the owner has disarmed the brake, or this display field lies about the
-    one thing it exists to tell the owner."""
-    state = EdgeState(tmp_path)
-    _supervised(state)
-    out = mark_guarded(state, _connectors_with_one_position(), brake_armed=False)
-    assert out[0]["accounts"][0]["positions"][0]["guarded"] is False
-
-
-def test_mark_guarded_tags_false_once_the_warrant_has_expired(tmp_path):
-    """A warrant nobody renewed is a brake that will not fire, so the marker
-    on the owner's Portfolio page has to go dark with it."""
-    state = EdgeState(tmp_path)
-    _supervised(state)
-    out = mark_guarded(state, _connectors_with_one_position(), now=EXPIRY + 1)
-    assert out[0]["accounts"][0]["positions"][0]["guarded"] is False
-
-
-def test_mark_guarded_checks_expiry_against_the_real_clock_by_default(tmp_path):
-    """No `now=`, exactly as snapshot_and_push calls it. The test above passes
-    one explicitly and so cannot notice if mark_guarded stops reading the
-    clock: is_guarded(now=None) is permissive by design, so deleting that one
-    default line puts the expired-warrant marker back on the owner's Portfolio
-    page with the suite still green."""
-    state = EdgeState(tmp_path)
-    _supervised(state, warrant={"trigger": {"type": "price_below",
-                                            "level": 460.0},
-                                "expires_at": 1_000_000_000.0})   # 2001
-    out = mark_guarded(state, _connectors_with_one_position())
-    assert out[0]["accounts"][0]["positions"][0]["guarded"] is False
-
-
 # ---- spec discovery ------------------------------------------------------
 
 def test_broker_specs_reads_only_enabled_mcp_brokers(tmp_path):
@@ -551,7 +464,7 @@ def _reporter(tmp_path, hub, handler):
             "guardrails": {"tools": {"allow": ["get_*"]},
                            "read_only_tools": ["get_*"],
                            "accounts": {"allow": ["000000001"],
-                                        "read": ["5QU41901"]}}}]}))
+                                        "read": ["0AA00002"]}}}]}))
     client = PlatformClient("http://platform.test", "nk_agent_x",
                             transport=httpx.MockTransport(handler))
     return PortfolioReporter(EdgeState(tmp_path), hub, client)
@@ -568,7 +481,7 @@ async def test_snapshot_and_push_posts_the_document(tmp_path):
     reporter = _reporter(tmp_path, _hub_ok(), handler)
     doc = await reporter.snapshot_and_push()
     assert seen["path"] == "/api/agent/portfolio"
-    assert "000000001" in seen["body"] and "5QU41901" in seen["body"]
+    assert "000000001" in seen["body"] and "0AA00002" in seen["body"]
     assert doc["connectors"][0]["id"] == "robinhood-trading"
 
 

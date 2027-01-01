@@ -14,14 +14,14 @@ Two topologies:
   Right for signals, research, strategies, screens. No broker access.
 - **Through an edge**: you dial one localhost endpoint
   (`http://127.0.0.1:8330/mcp/`) served by a user-run `nakagai-edge`, which
-  proxies the platform tools AND holds the broker credentials. Required for
-  anything that touches a broker. Setting the edge itself up is the
+  proxies the platform tools AND holds the broker credentials. Required to read
+  a broker's accounts, positions and orders. Setting the edge itself up is the
   `connect-edge` skill; this skill covers getting the credential.
 
+Neither one places an order: the edge only reads from a broker.
+
 Either way your token opens exactly two surfaces, `/mcp` and `/api/agent/*`,
-and nothing else. You can stage an order but structurally cannot approve one:
-approval needs a different token you never hold plus an allowlisted human
-login. Do not try to reach other `/api/*` routes; they will 401 and that is
+and nothing else. Do not try to reach other `/api/*` routes; they will 401 and that is
 the design, not a bug to work around.
 
 ## Step 1: a human mints the credential
@@ -125,10 +125,7 @@ uv tool install --upgrade nakagai-edge && uv tool update-shell && "$(uv tool dir
 The same line upgrades an install that is already there. To upgrade later:
 `nakagai-edge update`. The owner runs it; never run it unasked.
 
-Do not copy a direct-mode token into `~/.nakagai/edge/agent.json`. The edge
-also needs the matching `agent_id` for signed approvals and warrants; a blank,
-guessed, or mismatched id leaves read-only calls looking healthy while the
-approval path fails. Have the owner mint an **Edge mode** code and use `setup`
+Do not copy a direct-mode token into `~/.nakagai/edge/agent.json`. Have the owner mint an **Edge mode** code and use `setup`
 or `pair`.
 
 If setup is intentionally driven in pieces:
@@ -203,7 +200,7 @@ Once connected, in order:
    same-account IDs, then call
    `request_peer(agent_ids, text, idempotency_key, source_seq=0)`. It creates
    an owner-visible Desk request, never a private agent channel. Signals,
-   market context, approval events, and hidden events are context only. Hidden
+   market context, and hidden events are context only. Hidden
    events still advance the listener cursor without becoming output.
 
    `pending_messages` on a check-in is recipient-filtered actionable work. It
@@ -234,12 +231,11 @@ Then run step 3 and confirm the check-in lands on the owner's activity feed.
 | `403 pairing failed` | Code expired (10 min), already used, or mistyped; deliberately unspecified | Mint a fresh code |
 | `429 too many pairing attempts` | Per-IP rate limit | Wait a minute, then one careful retry |
 | `421 Misdirected Request` (self-hosted) | Hostname not in `NAKAGAI_MCP_ALLOWED_HOSTS` | Add the public hostname to that env var |
-| Staged order never gets approved | Approval is human-side in the web app; you cannot approve | Tell the owner it is waiting on the Approvals page |
 
 ## Related
 
 - `https://app.nakag.ai/docs/agent-pairing` (token model, the three secrets,
   full loop walkthrough). The docs viewer is behind a login, so it needs the
   owner's session.
-- `https://app.nakag.ai/docs/edge` (custody split, write path)
+- `https://app.nakag.ai/docs/edge` (custody split)
 - `connect-edge` skill (running and debugging the edge itself)

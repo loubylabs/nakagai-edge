@@ -1,9 +1,8 @@
 """Portfolio snapshot: the edge fetches figures with its OWN broker calls and
 pushes them to the platform as display state (POST /api/agent/portfolio).
 
-Three triggers share one code path here: the timer loop in runtime.py, the
-refresh_portfolio MCP tool, and the executor after a completed write. None of
-them carries data. An agent poke is a request that the edge go look for
+Two triggers share one code path here: the timer loop in runtime.py and the
+refresh_portfolio MCP tool. Neither carries data. An agent poke is a request that the edge go look for
 itself; the numbers never originate anywhere but the broker responses this
 module collects, through the hub and therefore through guardrails.
 
@@ -28,9 +27,8 @@ log = logging.getLogger("nakagai.edge")
 def _status(*statuses: str) -> str:
     """One conservative status for a connector or account read.
 
-    An unreadable source dominates an unsupported one: both block autonomous
-    entry, but unreadable says the edge attempted a read and cannot describe
-    what the broker holds. Empty arrays are authoritative only under `ok`.
+    An unreadable source dominates an unsupported one: it says the edge
+    attempted a read and cannot describe what the broker holds. Empty arrays are authoritative only under `ok`.
     """
     if "unreadable" in statuses:
         return "unreadable"
@@ -154,19 +152,16 @@ async def listed_accounts(hub, spec) -> list[dict]:
     readers of `list_accounts` that could disagree about which accounts exist is
     a way for one sweep to silently cover a set the other does not.
 
-    `read_partial`, not `extract`, for exactly the reason `_positions` uses it.
+    `read_partial`, not `extract`, for the reason `position_rows` uses it.
     `account` is a required field, so `extract` would DROP a row whose
     identifier will not read, and a dropped account does not come back as a
     visible hole: it takes its balances and every position underneath it out of
     the document, and no display says anything happened. Keeping the row with
-    no `account` makes the same fault loud instead, which is the rule
-    supervision.unreadable() applies to positions.
+    no `account` makes the same fault loud instead.
     """
     cap = spec.capability("list_accounts")
     tool, args = resolve("list_accounts", cap, {})
-    payload = (await hub.call(
-        spec.id, tool, args, account_key=hub.account_key
-    )).get("data")
+    payload = (await hub.call(spec.id, tool, args)).get("data")
     rows = first(payload, cap.items) if cap.items else payload
     if not isinstance(rows, list):
         return [{"unknown": True}]
@@ -202,9 +197,7 @@ async def _figures(hub, spec, account: str) -> dict:
     """
     cap = spec.capability("get_balance")
     tool, args = resolve("get_balance", cap, {"account": account})
-    payload = (await hub.call(
-        spec.id, tool, args, account_key=hub.account_key
-    )).get("data")
+    payload = (await hub.call(spec.id, tool, args)).get("data")
     figures = first(payload, cap.items) if cap.items else payload
     if not isinstance(figures, dict):
         raise ValueError("get_balance response is not the mapped object")
@@ -214,9 +207,9 @@ async def _figures(hub, spec, account: str) -> dict:
 async def position_rows(hub, spec, account: str) -> tuple[str, list, str]:
     """Raw position rows carrying normalized `symbol` and `quantity`.
 
-    Both keys deliberately overwrite whatever the broker called them, because
-    supervision and mark_guarded key off exactly these two and must not go on
-    guessing. Every other field the broker sent survives for the web.
+    Both keys deliberately overwrite whatever the broker called them, so the
+    reader does not have to guess. Every other field the broker sent survives
+    for the web.
 
     Two things here are load-bearing and easy to get wrong:
 
@@ -227,9 +220,7 @@ async def position_rows(hub, spec, account: str) -> tuple[str, list, str]:
 
     `read_partial`, not `read_row`: a row whose quantity is unreadable KEEPS
     its symbol and stays in the list without a `quantity`. Dropping it would
-    make the position look gone, which releases the brake and leaves something
-    live without a stop. That is exactly the mistake supervision.unreadable()
-    exists to prevent.
+    make a live position look closed.
     """
     try:
         cap = spec.capability("list_positions")
@@ -237,9 +228,7 @@ async def position_rows(hub, spec, account: str) -> tuple[str, list, str]:
         return "unsupported", [], _error("list_positions unsupported", e)
     try:
         tool, args = resolve("list_positions", cap, {"account": account})
-        payload = (await hub.call(
-            spec.id, tool, args, account_key=hub.account_key
-        )).get("data")
+        payload = (await hub.call(spec.id, tool, args)).get("data")
     except Exception as e:  # noqa: BLE001 (per-account degradation, by design)
         return "unreadable", [{"unknown": True}], _error("list_positions unreadable", e)
     rows = first(payload, cap.items) if cap.items else payload
@@ -280,39 +269,8 @@ async def _open_orders(hub, spec, account: str) -> tuple[str, list, str]:
     return "ok", rows, ""
 
 
-def mark_guarded(state, connectors: list[dict], *, brake_armed: bool = True,
-                disarmed=frozenset(), now: float | None = None) -> list[dict]:
-    """Tag each position with whether the brake is watching it.
-
-    Display state only, exactly like every other figure in this document: no
-    guardrail, approval, or authorization path may read it back. An unguarded
-    position nobody can see is a silent failure, and this is what ends that.
-
-    `brake_armed`/`disarmed` default permissive so a caller that has not been
-    updated to pass the live disarm state behaves as it always did, rather
-    than reporting every position unguarded. `now` is what warrant expiry is
-    judged against, and it is read here rather than left to the caller so no
-    display path can silently skip that check.
-    """
-    from nakagai_edge.edge.supervision import is_guarded, load
-    now = time.time() if now is None else now
-    guarded = {(r["connector_id"], r["account"], r["symbol"])
-               for r in load(state).values()
-               if is_guarded(r, brake_armed=brake_armed, disarmed=disarmed,
-                             now=now)}
-    for entry in connectors:
-        for account in entry.get("accounts") or []:
-            for row in account.get("positions") or []:
-                if isinstance(row, dict):
-                    key = (entry.get("id", ""),
-                           str(account.get("account_number", "")),
-                           str(row.get("symbol", "")).upper())
-                    row["guarded"] = key in guarded
-    return connectors
-
-
 class PortfolioReporter:
-    """One code path for all three triggers, rate-limited so a confused agent
+    """One code path for both triggers, rate-limited so a confused agent
     cannot convert "poke" into "hammer Robinhood": inside the window the
     fresh-enough snapshot comes back without a broker sweep."""
 
@@ -323,21 +281,13 @@ class PortfolioReporter:
         self._lock = asyncio.Lock()
 
     async def snapshot_and_push(self) -> dict:
-        # Imported here, not at module scope: brake.py is the one place the
-        # disarm switches actually live, and snapshot_and_push is the one
-        # portfolio caller close enough to the loop to read them fresh each
-        # sweep rather than trusting a value handed in once at construction.
-        from nakagai_edge.edge.brake import armed, disarmed_positions
         async with self._lock:
             now = time.time()
             if (self._last_doc is not None
                     and now - self._last_run < REFRESH_MIN_INTERVAL_S):
                 return self._last_doc
-            doc = {"connectors": mark_guarded(
-                self._state, [await connector_snapshot(self._hub, s)
-                              for s in broker_specs(self._state.root)],
-                brake_armed=armed(self._state),
-                disarmed=disarmed_positions(self._state))}
+            doc = {"connectors": [await connector_snapshot(self._hub, s)
+                                  for s in broker_specs(self._state.root)]}
             self._last_run = time.time()
             self._last_doc = doc
             try:

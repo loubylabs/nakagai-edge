@@ -1,9 +1,4 @@
-"""The gates in front of a restart, and the proof after it.
-
-A restart takes the brake off the tape for a few seconds. That is cheap at
-20:00 and expensive at 10:30, and this command cannot tell the time, so it
-asks the ledger what is armed instead.
-"""
+"""The gate in front of a restart, and the proof after it."""
 
 import json
 import socket
@@ -33,15 +28,6 @@ def _pidfile(state, *, pid, port):
         {"pid": pid, "port": port, "started_at": 1.0, "version": "0.2.1"}))
 
 
-def _supervised(state, records):
-    """The real ledger shape: a flat dict keyed by position_id, the same
-    document `supervision.record` writes and `supervision.load` reads back.
-    Not a `{"positions": [...]}` wrapper; nothing in the ledger uses one."""
-    state.supervised_path.parent.mkdir(parents=True, exist_ok=True)
-    doc = {rec["position_id"]: rec for rec in records}
-    state.supervised_path.write_text(json.dumps(doc))
-
-
 def test_refuses_on_a_live_port_it_cannot_claim(root, capsys):
     """Tonight's machine: a daemon older than the pidfile."""
     sock, port = _listener()
@@ -51,103 +37,6 @@ def test_refuses_on_a_live_port_it_cannot_claim(root, capsys):
         assert main(["restart"]) != 0
         out = capsys.readouterr()
         assert "by hand" in (out.out + out.err)
-    finally:
-        sock.close()
-
-
-def test_refuses_while_a_position_is_armed(root, capsys, monkeypatch):
-    """The gate itself.
-
-    `d.stop` and `d.spawn` are patched to fail the test loudly rather than
-    left real: `pid` here is `os.getpid()`, this very pytest process, because
-    the pidfile has to name a pid `find_running` can prove alive. If the gate
-    above them ever regresses and lets control reach `d.stop`, the previous
-    version of this test called the REAL `stop()`, which sends a real
-    SIGTERM to `os.getpid()`, meaning the gate's own test killed the test
-    runner (RC=143, no output, every later test silently never ran). A
-    failing assertion beats that outcome by a wide margin.
-    """
-    import os
-    sock, port = _listener()
-    try:
-        state = EdgeState(root)
-        _pidfile(state, pid=os.getpid(), port=port)
-        _supervised(state, [
-            {"position_id": "p1", "symbol": "AAPL", "quantity": 120,
-             "stop_price": 224.10, "state": "armed", "blocked": ""},
-        ])
-        import nakagai_edge.edge.daemon as d
-        monkeypatch.setattr(d, "stop", lambda edge, **kw: pytest.fail(
-            "the gate let a restart reach stop() on a live pid: this would "
-            "have sent a real SIGTERM to the pytest runner"))
-        monkeypatch.setattr(d, "spawn", lambda st, *, port: pytest.fail(
-            "the gate let a restart spawn past an armed position"))
-        assert main(["restart"]) != 0
-        err = capsys.readouterr().err
-        assert "AAPL" in err          # names what is in flight, not just a count
-        assert "--force" in err       # and how to override
-    finally:
-        sock.close()
-
-
-def test_refuses_on_a_firing_position_without_force(root, capsys, monkeypatch):
-    """The worse moment than "armed": an exit order is in flight to the
-    broker right now. This is the hazard `stop()`'s own docstring names, and
-    `recover_interrupted` can only mark it `outcome_unknown` afterward, it
-    cannot undo a restart that already happened.
-
-    `d.stop` and `d.spawn` are patched to fail loudly for the same reason as
-    the armed-position gate test above: pid is `os.getpid()`, this pytest
-    process, and a regressed gate that reached the real `stop()` would send
-    it a real SIGTERM rather than raise an assertion. Proven the hard way
-    while writing this test: an earlier version without this patch measured
-    RC=143 and no output the moment the gate was (deliberately, temporarily)
-    broken to check that this test would catch it.
-    """
-    import os
-    sock, port = _listener()
-    try:
-        state = EdgeState(root)
-        _pidfile(state, pid=os.getpid(), port=port)
-        _supervised(state, [
-            {"position_id": "p1", "symbol": "AAPL", "quantity": 120,
-             "stop_price": 224.10, "state": "firing", "blocked": ""},
-        ])
-        import nakagai_edge.edge.daemon as d
-        monkeypatch.setattr(d, "stop", lambda edge, **kw: pytest.fail(
-            "the gate let a restart reach stop() on a live pid: this would "
-            "have sent a real SIGTERM to the pytest runner"))
-        monkeypatch.setattr(d, "spawn", lambda st, *, port: pytest.fail(
-            "the gate let a restart spawn past a firing position"))
-        assert main(["restart"]) != 0
-        err = capsys.readouterr().err
-        assert "AAPL" in err
-        assert "--force" in err
-        assert "exit in flight" in err   # labelled distinctly from a plain armed row
-    finally:
-        sock.close()
-
-
-def test_force_restarts_past_an_armed_position(root, monkeypatch):
-    """The control case for the gate above. Without this, a gate that refused
-    unconditionally would pass the previous test and be useless."""
-    import os
-    sock, port = _listener()
-    stopped, spawned = [], []
-    try:
-        state = EdgeState(root)
-        _pidfile(state, pid=os.getpid(), port=port)
-        _supervised(state, [
-            {"position_id": "p1", "symbol": "AAPL", "quantity": 120,
-             "stop_price": 224.10, "state": "armed", "blocked": ""},
-        ])
-        import nakagai_edge.edge.daemon as d
-        monkeypatch.setattr(d, "stop", lambda edge, **kw: stopped.append(edge) or True)
-        monkeypatch.setattr(d, "spawn", lambda st, *, port: spawned.append(port) or 4242)
-        monkeypatch.setattr(d, "port_listening", lambda p, host="127.0.0.1": True)
-        assert main(["restart", "--force"]) == 0
-        assert spawned == [port]
-        assert len(stopped) == 1 and stopped[0].pid == os.getpid()
     finally:
         sock.close()
 
@@ -397,22 +286,6 @@ def test_wait_for_replacement_wants_a_new_live_pid(root, monkeypatch):
     _pidfile(state, pid=os.getpid(), port=9)
     assert d.wait_for_replacement(state, 9, os.getpid(), timeout_s=0) == 0
     assert d.wait_for_replacement(state, 9, 4242, timeout_s=0) == os.getpid()
-
-
-def test_the_brake_gate_still_holds_with_a_service(root, monkeypatch, capsys):
-    import os
-    sock, port = _listener()
-    try:
-        state = EdgeState(root)
-        _pidfile(state, pid=os.getpid(), port=port)
-        _supervised(state, [
-            {"position_id": "p1", "symbol": "AAPL", "quantity": 120,
-             "stop_price": 224.10, "state": "armed", "blocked": ""}])
-        calls = _installed_service(root, monkeypatch)
-        assert main(["restart"]) == 3
-        assert _acts(calls) == []
-    finally:
-        sock.close()
 
 
 def test_a_manager_that_refuses_the_restart_is_reported(root, monkeypatch, capsys):

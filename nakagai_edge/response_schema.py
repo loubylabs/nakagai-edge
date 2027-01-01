@@ -12,8 +12,8 @@ Robinhood does exactly that: the tool that lists accounts declares its account
 objects closed and returns `unsettled_funds` anyway, which took the entire
 portfolio sweep down over a field no capability map mentions.
 
-Pure: no I/O, no state, no clock, no logging. Same posture as capability.py,
-guardrails.py and warrant.py, so the whole rule is testable without a broker.
+Pure: no I/O, no state, no clock, no logging. Same posture as capability.py
+and guardrails.py, so the whole rule is testable without a broker.
 The caller in hub.py owns the logging and the decision to re-raise.
 """
 

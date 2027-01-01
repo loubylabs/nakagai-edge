@@ -74,9 +74,9 @@ nakagai-edge service install   # background, starts by itself at login
 ```
 
 The service runs `nakagai-edge run`, which serves MCP on
-`http://127.0.0.1:8330/mcp/` and starts the sync, executor, portfolio, fills,
-and brake loops. Point the agent's MCP client at that one URL; it carries
-platform tools, broker tools, and approval polling. `service status` and
+`http://127.0.0.1:8330/mcp/` and starts the sync, portfolio, and fills loops.
+Point the agent's MCP client at that one URL; it carries platform tools and
+read-only broker tools. `service status` and
 `service uninstall` answer for the unit (a LaunchAgent on macOS, a systemd
 user unit on Linux). On a platform with no service, `nakagai-edge run` in a
 terminal serves instead.
@@ -97,8 +97,6 @@ only when the owner asks.
 
 It refuses rather than guessing, and each refusal names its own remedy:
 
-- The brake is watching an open position. `--force` overrides; a restart takes
-  the brake off the tape for a few seconds, so during a session mean it.
 - Something is on the port that this edge cannot prove is its own. That is what
   a daemon started before the pidfile existed looks like, so on a long-running
   machine the first restart is still done by hand.
@@ -162,7 +160,7 @@ stripped headers), not in pairing.
 
 ## Related
 
-- `https://app.nakag.ai/docs/edge` (custody model, write path, the two distinct
+- `https://app.nakag.ai/docs/edge` (custody model, the two distinct
   logins). The docs viewer is behind a login, so it needs the owner's session.
 - `https://app.nakag.ai/docs/agent-pairing` (token model, minting, revocation)
 - Broker OAuth is separate from platform pairing: `nakagai-edge login <id>`

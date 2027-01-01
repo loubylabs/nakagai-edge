@@ -20,8 +20,6 @@ pytest.importorskip("mcp")
 pytest.importorskip("nakagai_platform")
 
 from nakagai_platform.api.agent_routes import ConnectorReport
-from nakagai_edge.edge.audit import EdgeAudit
-from nakagai_edge.edge.brake import Brake
 from nakagai_edge.edge.closed_trades import ClosedTradesReporter
 from nakagai_edge.edge.fills import FillsReporter
 from nakagai_edge.edge.client import PlatformClient
@@ -114,11 +112,9 @@ async def test_syncer_reports_hub_status_connectors_each_cycle(tmp_path, monkeyp
         return httpx.Response(404, json={"detail": "?"})
 
     client = PlatformClient("https://api.test", "t", transport=httpx.MockTransport(handler))
-    hub = build_hub(state, client)
-    audit = EdgeAudit(state)
+    hub = build_hub(state)
 
-    tasks = await _loops(state, hub, client, audit, _Reporter(),
-                         Brake(state, hub, client, audit),
+    tasks = await _loops(state, hub, client, _Reporter(),
                          FillsReporter(state, hub, client),
                          ClosedTradesReporter(state, hub, client))
     await _run_briefly_then_cancel(tasks, lambda: len(seen) >= 1)
@@ -190,12 +186,10 @@ async def test_syncer_survives_report_failure_and_logs_a_warning(
         return httpx.Response(404, json={"detail": "?"})
 
     client = PlatformClient("https://api.test", "t", transport=httpx.MockTransport(handler))
-    hub = build_hub(state, client)
-    audit = EdgeAudit(state)
+    hub = build_hub(state)
 
     caplog.set_level(logging.WARNING, logger="nakagai.edge")
-    tasks = await _loops(state, hub, client, audit, _Reporter(),
-                         Brake(state, hub, client, audit),
+    tasks = await _loops(state, hub, client, _Reporter(),
                          FillsReporter(state, hub, client),
                          ClosedTradesReporter(state, hub, client))
     await _run_briefly_then_cancel(tasks, lambda: calls["connectors"] >= 2)
@@ -229,12 +223,10 @@ async def test_syncer_survives_a_non_json_response_from_report_connectors(
         return httpx.Response(404, json={"detail": "?"})
 
     client = PlatformClient("https://api.test", "t", transport=httpx.MockTransport(handler))
-    hub = build_hub(state, client)
-    audit = EdgeAudit(state)
+    hub = build_hub(state)
 
     caplog.set_level(logging.WARNING, logger="nakagai.edge")
-    tasks = await _loops(state, hub, client, audit, _Reporter(),
-                         Brake(state, hub, client, audit),
+    tasks = await _loops(state, hub, client, _Reporter(),
                          FillsReporter(state, hub, client),
                          ClosedTradesReporter(state, hub, client))
     await _run_briefly_then_cancel(tasks, lambda: calls["connectors"] >= 2)

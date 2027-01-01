@@ -1,6 +1,6 @@
 [project]
 name = "nakagai-edge"
-version = "0.11.3"
+version = "0.12.0"
 description = "Nakagai edge: the connector runtime that holds your broker credentials"
 readme = "README.md"
 license = "MIT"
@@ -45,7 +45,6 @@ dependencies = [
     # auth.py builds its transport client through the SDK's own
     # create_mcp_http_client, so both live here on purpose.
     "mcp>=2,<2.4",
-    "cryptography>=42",
     "httpx>=0.27",
     "jsonschema>=4.26",
     "pyyaml>=6",

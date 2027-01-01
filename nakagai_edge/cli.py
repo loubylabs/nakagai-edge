@@ -137,37 +137,9 @@ def _cmd_run(args) -> int:
     return 0
 
 
-def _refused_while_armed(state, force: bool, command: str) -> bool:
-    """True (after saying why) when the brake watches an open position and
-    stopping the daemon now was not forced. Anything that stops the running
-    edge asks this first: a restart and a service install both cut the watch
-    for a few seconds."""
-    from nakagai_edge.edge import daemon as d
-    armed = d.armed_positions(state)
-    if not armed or force:
-        return False
-    print("refused: the brake is watching "
-          f"{len(armed)} open position"
-          f"{'' if len(armed) == 1 else 's'}", file=sys.stderr)
-    for row in armed:
-        # A firing position has an exit order in flight to the broker right
-        # now: the worse of the two moments to cut the watch, so it is
-        # labelled distinctly rather than folded into an undifferentiated
-        # count.
-        tag = "  <- exit in flight" if row["state"] == "firing" else ""
-        print(f"  {row['symbol']:<6} {row['qty']} @ stop {row['stop']}{tag}",
-              file=sys.stderr)
-    print("\nStopping the edge stops the brake for a few seconds.\n"
-          "Run during a session only if you mean it:\n"
-          f"\n  {command} --force", file=sys.stderr)
-    return True
-
-
-def _start_service(state, svc, port: int, *, force: bool,
-                   command: str) -> tuple[int, str]:
+def _start_service(state, svc, port: int) -> tuple[int, str]:
     """Hand the port to the login service: (0, "") once it answers there,
-    else an exit code and one line saying why ("" when the brake refusal has
-    already printed its own lines).
+    else an exit code and one line saying why.
 
     The order is the point. An unpaired edge, a unit that belongs to another
     edge root, and a port held by something this edge cannot prove is its own
@@ -184,11 +156,9 @@ def _start_service(state, svc, port: int, *, force: bool,
                    "`nakagai-edge setup <code> --platform <url>` first")
     if (other := _other_root(svc, state)):
         return 1, other
-    edge, reason = d.find_running(state)
+    _, reason = d.find_running(state)
     if reason:
         return 2, reason
-    if edge is not None and _refused_while_armed(state, force, command):
-        return 3, ""
     svc.unload()
     edge, reason = d.find_running(state)
     if reason:
@@ -216,8 +186,7 @@ def _start_service(state, svc, port: int, *, force: bool,
 
 def _other_root(svc, state) -> str:
     """"" or the one-line refusal when the unit on this machine was written
-    for another edge root. One label serves one root per user; acting on the
-    other root's unit would also read the wrong brake ledger."""
+    for another edge root. One label serves one root per user."""
     cfg = svc.installed_config()
     if cfg is None or Path(cfg["root"]) == Path(state.root).absolute():
         return ""
@@ -278,9 +247,6 @@ def _cmd_restart(args) -> int:
     # daemon, which is what `run --port` is for.
     port = (edge.port if edge
             else (d.read_pidfile(state) or {}).get("port") or d.DEFAULT_PORT)
-    if edge is not None and _refused_while_armed(state, args.force,
-                                                 "nakagai-edge restart"):
-        return 3
 
     svc = Service.here()
     # A unit written for another edge root is no service for this one: this
@@ -288,8 +254,7 @@ def _cmd_restart(args) -> int:
     if not _other_root(svc, state) and svc.installed():
         # A proven edge on the port that is not the service's own (a detached
         # one, started by hand) would keep the port while the manager's
-        # daemon refuses and stays down. Stop it first; the brake gate above
-        # already applied to it.
+        # daemon refuses and stays down. Stop it first.
         if edge is not None and edge.pid != svc.pid() \
                 and not d.stop(edge, timeout_s=10.0):
             print(f"refused: pid {edge.pid} is still serving 127.0.0.1:{port} "
@@ -570,11 +535,9 @@ def _cmd_setup(args) -> int:
             print("  -  service    already running")
             return 0
         print(f"  .  service    {service_step.reason}")
-        rc, why = _start_service(state, svc, args.port, force=args.force,
-                                 command="nakagai-edge setup")
+        rc, why = _start_service(state, svc, args.port)
         if rc:
-            if why:
-                print(f"  x  service    {why}")
+            print(f"  x  service    {why}")
             return rc
         print(f"  v  running in the background on {clients.url(args.port)}; "
               "it starts by itself at login")
@@ -606,8 +569,6 @@ def _cmd_setup(args) -> int:
               f"(pid {edge.pid}) on the current pairing and code")
         return 0
     if edge is not None:
-        if _refused_while_armed(state, args.force, "nakagai-edge setup"):
-            return 3
         owned = svc.supported and svc.unit_exists() and not _other_root(svc, state)
         if owned and svc.installed() and svc.pid() == edge.pid:
             if not svc.restart():
@@ -668,12 +629,8 @@ def _cmd_service(args) -> int:
         if (other := _other_root(svc, state)):
             print(f"refused: {other}", file=sys.stderr)
             return 1
-        # The brake question is about the process this would stop: the
-        # service's own daemon. A hand-started edge is never touched here.
+        # A hand-started edge is never touched here, only the service's own.
         service_pid = svc.pid() if svc.installed() else 0
-        if service_pid and _refused_while_armed(
-                state, args.force, "nakagai-edge service uninstall"):
-            return 3
         if not svc.uninstall():
             print(f"refused: could not remove {svc.path}", file=sys.stderr)
             return 1
@@ -699,11 +656,9 @@ def _cmd_service(args) -> int:
         return 1
     port = (args.port or (d.read_pidfile(state) or {}).get("port")
             or d.DEFAULT_PORT)
-    rc, why = _start_service(state, svc, port, force=args.force,
-                             command="nakagai-edge service install")
+    rc, why = _start_service(state, svc, port)
     if rc:
-        if why:
-            print(f"refused: {why}", file=sys.stderr)
+        print(f"refused: {why}", file=sys.stderr)
         return rc
     print(f"running in the background on {clients.url(port)}; "
           "it starts by itself at login")
@@ -812,10 +767,9 @@ def _cmd_update(args) -> int:
 
     Every refusal comes before the upgrade. New code on disk with the old
     code still serving is the state that is hardest to notice, so anything
-    that would stop the restart (the brake, a port this edge cannot claim)
-    stops the upgrade first. The restart itself is a fresh process: this one
-    has the old version imported, and a restart run from here would mix the
-    two.
+    that would stop the restart (a port this edge cannot claim) stops the
+    upgrade first. The restart itself is a fresh process: this one has the old
+    version imported, and a restart run from here would mix the two.
     """
     import shutil
     import subprocess
@@ -853,8 +807,6 @@ def _cmd_update(args) -> int:
     if reason:
         print(f"refused: {reason}", file=sys.stderr)
         return 2
-    if edge is not None and _refused_while_armed(state, args.force, UPDATE):
-        return 3
     svc = Service.here()
     other_root = _other_root(svc, state)
     serving = edge is not None or (not other_root and svc.installed())
@@ -894,8 +846,7 @@ def _cmd_update(args) -> int:
         print(f"nakagai-edge {latest} is installed. no edge was running; "
               "start it with: nakagai-edge setup")
         return 0
-    restart = [argv0, "restart"] + (["--force"] if args.force else [])
-    rc = subprocess.run(restart).returncode
+    rc = subprocess.run([argv0, "restart"]).returncode
     if rc != 0:
         print(f"nakagai-edge {latest} is installed, but the restart did not "
               "finish, so the old code is still serving. The lines above say "
@@ -975,38 +926,13 @@ def _cmd_listen(args) -> int:
         client.close()
 
 
-def _cmd_brake(args) -> int:
-    from nakagai_edge.edge.brake import (
-        armed, clear_local_disarm, disarmed_positions, set_local_disarm,
-    )
-    from nakagai_edge.edge.supervision import ledger_fault, open_risk
-
-    state = EdgeState(default_root())
-    if args.action == "off":
-        set_local_disarm(state, all_positions=not args.position,
-                         position_id=args.position or "")
-    elif args.action == "on":
-        clear_local_disarm(state)
-    is_armed, off = armed(state), disarmed_positions(state)
-    # Read the ledger BEFORE asking for the fault: reading it is what detects a
-    # corrupt one and sets it aside. The field earns its place because an empty
-    # position list is the same JSON whether this edge is watching nothing or
-    # has lost track of everything.
-    rows = open_risk(state, {}, brake_armed=is_armed, disarmed=off)
-    print(json.dumps({"armed": is_armed,
-                      "disarmed_positions": sorted(off),
-                      "ledger_fault": ledger_fault(state),
-                      "positions": rows}, indent=2, default=str))
-    return 0
-
-
 def _build_parser() -> argparse.ArgumentParser:
     """Split out from main() so a test can parse an argument list and inspect
     what it resolved to, without also invoking the subcommand it named."""
     p = argparse.ArgumentParser(
         prog="nakagai-edge",
         description="Run a Nakagai edge: it holds your broker credentials, and "
-                    "executes only what the platform has signed.")
+                    "only ever reads from your broker.")
     # Before the subparsers, and deliberately not a subcommand: the version is
     # what a bug report opens with, and asking for it should not require knowing
     # which subcommand to hang it off.
@@ -1037,9 +963,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--no-run", action="store_true",
                          help="stop after login: neither install the service "
                               "nor serve")
-    p_setup.add_argument("--force", action="store_true",
-                         help="hand a running edge to the login service even "
-                              "while the brake watches an armed position")
     p_setup.add_argument("--no-register", action="store_true",
                          help="do not touch any agent client config")
     p_setup.set_defaults(func=_cmd_setup)
@@ -1051,10 +974,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p_service.add_argument("--port", type=int, default=0,
                            help="install only: the port to serve (default: "
                                 "the port this edge last served, else 8330)")
-    p_service.add_argument("--force", action="store_true",
-                           help="install or uninstall: stop a running edge "
-                                "even while the brake watches an armed "
-                                "position")
     p_service.set_defaults(func=_cmd_service)
 
     p_connect = sub.add_parser(
@@ -1077,17 +996,11 @@ def _build_parser() -> argparse.ArgumentParser:
     # No --port. A restart serves the port the pidfile names, so it comes back
     # where it was; choosing a different port is starting a different daemon,
     # and `run --port` already does that.
-    p_restart.add_argument("--force", action="store_true",
-                           help="restart even while the brake watches an armed "
-                                "position")
     p_restart.set_defaults(func=_cmd_restart)
 
     p_update = sub.add_parser(
         "update", help="install the newest release (the uv tool install) and "
                        "restart the edge onto it")
-    p_update.add_argument("--force", action="store_true",
-                          help="update even while the brake watches an armed "
-                               "position")
     p_update.set_defaults(func=_cmd_update)
 
     p_login = sub.add_parser("login", help="one-time browser OAuth for a broker connector")
@@ -1111,14 +1024,6 @@ def _build_parser() -> argparse.ArgumentParser:
         help="opt-in command for each response-required event; receives the "
              "rendered event as JSON on stdin and never overlaps another run")
     p_listen.set_defaults(func=_cmd_listen)
-
-    p_brake = sub.add_parser(
-        "brake", help="the stop supervisor: status, or disarm/re-arm locally")
-    p_brake.add_argument("action", choices=["status", "off", "on"],
-                         nargs="?", default="status")
-    p_brake.add_argument("--position", default="",
-                         help="disarm one position instead of all of them")
-    p_brake.set_defaults(func=_cmd_brake)
 
     return p
 

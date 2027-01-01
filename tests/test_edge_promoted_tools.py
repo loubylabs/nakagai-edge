@@ -23,9 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 pytest.importorskip("mcp")
 
 from nakagai_edge.edge.audit import EdgeAudit
-from nakagai_edge.edge.brake import Brake
 from nakagai_edge.edge.client import PlatformClient
-from nakagai_edge.edge.remote import RemoteApprovalQueue
 from nakagai_edge.edge.runtime import create_edge_mcp
 from nakagai_edge.edge.state import EdgeState
 from nakagai_edge.edge.sync import BUNDLE_SCHEMA, apply_bundle
@@ -38,8 +36,8 @@ PLATFORM = "nakagai-mcp"
 
 # Names the edge already serves itself. Local always wins: never
 # prefixed, never both. Verified against nakagai_platform/mcp_server.py.
-COLLIDE = {"agent_checkin", "call_connector", "get_approval",
-           "get_connector_status", "list_connector_tools", "list_peers",
+COLLIDE = {"agent_checkin", "call_connector", "get_connector_status",
+           "list_connector_tools", "list_peers",
            "claim_message", "send_message", "request_peer"}
 
 # The shipped registry entry, guardrails included: this is what
@@ -188,12 +186,9 @@ async def _promoted_edge(tmp_path, *, guardrails=SHIPPED_GUARDRAILS,
             raise ConnectorError("no route to the platform")
         return connected_session(upstream)
 
-    hub = ConnectorHub(state.root, connect=connect,
-                       approvals=RemoteApprovalQueue(client, state, "ag1"))
-    hub.account_key = "ag1"
+    hub = ConnectorHub(state.root, connect=connect)
     audit = EdgeAudit(state)
-    mcp = create_edge_mcp(state, hub, client, audit, _Reporter(),
-                          Brake(state, hub, client, audit))
+    mcp = create_edge_mcp(state, hub, client, audit, _Reporter())
     platform_mcp.calls.clear()
     try:
         await mcp.promote_platform_tools()
@@ -212,10 +207,10 @@ async def test_platform_tools_are_promoted(edge):
     names = set(await edge.names())
     assert {"get_signals", "get_runs", "run_backtest"} <= names
     assert "await_events" not in names
-    # Fifteen: the platform's twenty-five minus the nine local collisions and
+    # Sixteen: the platform's twenty-five minus the eight local collisions and
     # the event reader. A number, so that a promotion that quietly dropped
     # half of them is a failure rather than a smaller success.
-    assert len(names) == 18 + 15, sorted(names)
+    assert len(names) == 15 + 16, sorted(names)
 
 
 async def test_a_promoted_tool_publishes_the_platforms_own_argument_schema(edge):
@@ -293,8 +288,6 @@ async def test_nested_generated_schema_is_self_contained_and_forwards_objects(tm
 async def test_unsupported_root_schema_skips_one_tool_and_promotes_the_next(
         tmp_path, caplog):
     class _SchemaHub:
-        account_key = "ag1"
-
         async def list_tools(self, connector_id):
             assert connector_id == PLATFORM
             return {"tools": [
@@ -330,7 +323,7 @@ async def test_unsupported_root_schema_skips_one_tool_and_promotes_the_next(
     hub = _SchemaHub()
     audit = EdgeAudit(state)
     mcp = create_edge_mcp(
-        state, hub, client, audit, _Reporter(), Brake(state, hub, client, audit)
+        state, hub, client, audit, _Reporter()
     )
 
     with caplog.at_level("WARNING", logger="nakagai.edge"):

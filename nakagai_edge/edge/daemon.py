@@ -167,40 +167,12 @@ def find_running(state: EdgeState) -> tuple[RunningEdge | None, str]:
     return None, ""
 
 
-def armed_positions(state: EdgeState) -> list[dict]:
-    """What a restart would stop watching, read straight off the ledger.
-
-    Gates on "armed" and "firing" both. A firing position has an exit order
-    in flight to the broker; cutting the watch there is the exact hazard
-    `stop()`'s own docstring names, and `recover_interrupted` can only mark it
-    `outcome_unknown` after the fact, it cannot undo a restart that already
-    happened. Not gated on whether the brake is locally disarmed: a disarmed
-    brake is a decision the owner made and can revisit, a restart is a
-    process event that ends the watch either way, so what matters here is
-    what is open, not what is currently being watched.
-    """
-    from nakagai_edge.edge.supervision import load
-    rows = []
-    for rec in load(state).values():
-        if not isinstance(rec, dict):
-            continue
-        if rec.get("state") not in ("armed", "firing"):
-            continue
-        rows.append({"symbol": rec.get("symbol", "?"),
-                     "qty": rec.get("quantity"),
-                     "stop": rec.get("stop_price"),
-                     "state": rec.get("state", "")})
-    return rows
-
-
 def stop(edge: RunningEdge, *, timeout_s: float = 10.0) -> bool:
     """SIGTERM, then wait for the port. Never SIGKILL.
 
-    A daemon holding broker credentials can be mid-write to the audit journal
-    or mid-flight on an exit order, and `recover_interrupted` can only report
-    an interrupted exit if the process got far enough to record it. A
-    convenience command does not get to make that call: it reports the refusal
-    and lets a human decide.
+    A daemon holding broker credentials can be mid-write to a token file or a
+    journal. A convenience command does not get to cut that short: it reports
+    the refusal and lets a human decide.
     """
     try:
         os.kill(edge.pid, signal.SIGTERM)

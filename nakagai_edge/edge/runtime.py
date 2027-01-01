@@ -1,12 +1,12 @@
 """The edge shim itself: an MCPServer on 127.0.0.1 that IS the agent's
 whole world. Brokers are dialed with locally-held credentials through the
 unmodified gateway runtime; the platform is reached as data (via a synced
-nakagai-mcp connector) and as authority (approvals, bundle). The audit
+nakagai-mcp connector) and as authority (the policy bundle). The audit
 journal stays on this machine.
 
-Fail-closed: policy staler than sync.POLICY_TTL_S refuses every connector
-call. Writes additionally require a live platform grant, so they are doubly
-impossible offline."""
+Brokers are read, never written: guardrails.py judges every tool by its name
+and the broker's own hint, and the synced policy can only narrow that.
+Fail-closed: policy staler than sync.POLICY_TTL_S refuses every connector call."""
 
 import asyncio
 import inspect
@@ -14,35 +14,23 @@ import json
 import keyword
 import logging
 import os
-import time
 from typing import Annotated, Any
 
 import httpx
 
 from nakagai_edge._env import AGENT_TOKEN_ENV
 from nakagai_edge.capability import CAPABILITIES, CapabilityError, extract, resolve
+from nakagai_edge.config import PLATFORM_CONNECTOR
 from nakagai_edge.mcp_schema import SchemaInliningError, inline_local_refs
 from nakagai_edge.edge.audit import EdgeAudit
-from nakagai_edge.edge.brake import BRAKE_INTERVAL_S, Brake, normalize_quote
 from nakagai_edge.edge.client import EdgeClientError, PlatformClient
-from nakagai_edge.edge.executor import poll_once
 from nakagai_edge.edge.closed_trades import ClosedTradesReporter
 from nakagai_edge.edge.fills import FILLS_INTERVAL_S, FillsReporter
 from nakagai_edge.edge.portfolio import PORTFOLIO_INTERVAL_S, PortfolioReporter
-from nakagai_edge.edge.remote import RemoteApprovalQueue
 from nakagai_edge.edge.state import EdgeState
-from nakagai_edge.edge.supervision import (
-    TERMINAL, apply_renewals, load as load_positions, reconcile,
-    recover_interrupted, renewal_request,
-)
 from nakagai_edge.edge.sync import (POLICY_TTL_S, SYNC_INTERVAL_S, policy_fresh,
                                     schema_error, sync_once)
 
-EXECUTOR_INTERVAL_S = 5
-
-# The platform, as the edge dials it. sync.py rewrites this one registry entry
-# to point at the real platform with the agent's own bearer token.
-PLATFORM_CONNECTOR = "nakagai-mcp"
 # Correspondence has one local edge surface. It does not go through either
 # platform-tool promotion or raw connector calls, because `nakagai-edge listen`
 # is the only event reader and the linked tools carry the wire contract.
@@ -55,13 +43,6 @@ STALE_POLICY = {"is_error": True, "error":
     "policy stale: the edge cannot reach the platform and its cached "
     "policy is past TTL; every connector call is refused until a sync "
     "succeeds"}
-
-CANONICAL_ORDER_REQUIRED = {
-    "is_error": True,
-    "code": "canonical_order_required",
-    "error": ("raw order calls are retired; orders reach your broker only as an "
-              "order proposal your owner approves on the platform (propose_order)"),
-}
 
 
 def freshness_error() -> str:
@@ -86,7 +67,7 @@ def _given(value) -> bool:
     return True
 
 
-def build_hub(state: EdgeState, client: PlatformClient):
+def build_hub(state: EdgeState):
     from nakagai_edge.hub import ConnectorHub
 
     agent = state.agent()
@@ -96,17 +77,11 @@ def build_hub(state: EdgeState, client: PlatformClient):
     # The synced registry's nakagai-mcp entry names this env var; exporting it
     # here keeps auth.py's env-indirection contract without a new auth mode.
     os.environ[AGENT_TOKEN_ENV] = agent["token"]
-    account_key = agent.get("agent_id")
-    if not isinstance(account_key, str) or not account_key.strip():
-        raise SystemExit("paired edge identity is missing its agent_id")
-    queue = RemoteApprovalQueue(client, state, account_key)
-    hub = ConnectorHub(state.root, approvals=queue)
-    hub.account_key = account_key
-    return hub
+    return ConnectorHub(state.root)
 
 
 def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAudit,
-                    reporter, brake: Brake):
+                    reporter):
     from mcp.server.mcpserver import MCPServer
     from pydantic import WithJsonSchema
 
@@ -133,10 +108,7 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
                          {"reason": "policy stale", **origin})
             return dict(STALE_POLICY)
         try:
-            out = await hub.call(
-                connector_id, tool, args,
-                account_key=hub.account_key,
-            )
+            out = await hub.call(connector_id, tool, args)
             audit.record("call", connector_id, tool,
                          {"is_write": out.get("is_write"), **origin})
             return out
@@ -151,8 +123,8 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
         """The connector to serve this capability, or raise.
 
         Ambiguity is an error naming the brokers that qualify. Picking one
-        would make which broker received an order depend on registry ordering,
-        which is not a decision an agent can review or an owner can predict.
+        would make which broker's figures come back depend on registry
+        ordering, which neither an agent nor an owner can see in the answer.
         """
         if connector_id:
             return connector_id
@@ -170,41 +142,28 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
             f"{len(eligible)} brokers declare {capability!r} "
             f"({', '.join(eligible)}); name one with connector_id")
 
-    async def _infer_account(capability: str, spec) -> str:
-        """The account a call acts on when the agent named none, or "".
+    async def _infer_account(spec) -> str:
+        """The account a read is about when the agent named none, or "".
 
         This FILLS an argument. It never authorizes one: whatever it returns
         goes into the args `check_accounts` evaluates, exactly as if the agent
-        had typed it, and "" leaves the call account-less so the guardrails
-        refuse it on their own terms rather than on this function's.
+        had typed it.
 
-        Three rules, and the third never runs while the first two apply:
+        * With accounts listed by the owner, `allow` and `read` together, the
+          one account when there is exactly one.
+        * With none listed, the broker's only account when it holds exactly
+          one: it has answered the question itself.
 
-        * A WRITE infers only from `guardrails.accounts.allow`, and only when
-          that tier holds exactly one account. The `read` tier is deliberately
-          not consulted: those accounts may be viewed, never acted on.
-        * A READ infers from `allow` and `read` together, again only when the
-          two hold exactly one account between them.
-        * With NO tiers configured at all, the owner has confirmed no account,
-          so a broker holding exactly one account has answered the question
-          itself and that account is used. That fills a read; a write still
-          meets `check_accounts`, which refuses every write on a broker with
-          no confirmed account.
+        The broker's own list is never consulted while the owner's exists, or
+        an account the owner left out could be the one that gets read.
 
-        The broker's own list is never consulted while tiers exist, in either
-        direction. Tiers are the owner's statement of authority and a broker's
-        list is not, so falling back to it would let the account the owner
-        walled off be the one an order lands on: the default-account hole
-        `check_accounts` was written to close.
-
-        No recursion risk in the third rule: `list_accounts` takes no `account`
-        argument, so it never reaches this function.
+        No recursion risk in the second rule: `list_accounts` takes no
+        `account` argument, so it never reaches this function.
         """
         accounts = spec.guardrails.accounts
-        if accounts.allow or accounts.read:
-            tier = (list(accounts.allow) if CAPABILITIES[capability].is_write
-                    else [*accounts.allow, *accounts.read])
-            return tier[0] if len(tier) == 1 else ""
+        listed_by_owner = [*accounts.allow, *accounts.read]
+        if listed_by_owner:
+            return listed_by_owner[0] if len(listed_by_owner) == 1 else ""
         listed = await _capability_call("list_accounts", spec.id, internal=True)
         rows = listed.get("data") or []
         return str(rows[0].get("account") or "") if len(rows) == 1 else ""
@@ -223,14 +182,11 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
 
         `required` names the arguments this tool's own signature makes
         mandatory. An empty value for one of those is refused rather than
-        dropped: omitting an order id or a symbol does not ask the broker a
-        smaller question, it asks a different one.
+        dropped: omitting a symbol does not ask the broker a smaller question,
+        it asks a different one.
 
-        A READ comes back with `data` replaced by the canonical fields
-        `extract` read out of the broker's payload. A WRITE comes back
-        VERBATIM: `place_order` and `cancel_order` declare no readable fields,
-        so `extract` would return `{}` for them by construction and take the
-        approval envelope (`approval_id` above all) with it.
+        The answer comes back with `data` replaced by the canonical fields
+        `extract` read out of the broker's payload.
 
         `internal` marks a call this module makes on the agent's behalf inside
         another one, rather than a call the agent made: `_infer_account`'s
@@ -239,7 +195,7 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
         nothing the agent asked for, and the outer call goes on to succeed or
         be denied on its own terms and to be journalled there. Recording the
         probe would put "the agent was turned away" in the trail immediately
-        before a successful order, and a denial that did not happen is worse
+        before a successful read, and a denial that did not happen is worse
         than one that went unrecorded: the owner cannot tell it from a real
         one. It suppresses the journal only, never the refusal itself, and only
         for this one nested path; an agent calling `list_accounts` itself is
@@ -248,10 +204,9 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
         from nakagai_edge.hub import ConnectorError
         if _gate() is not None:
             # Journalled HERE because this refusal never reaches `_guarded`,
-            # which is where every other denial is recorded. An agent trying to
-            # trade while the edge is cut off from the platform is exactly the
-            # event an owner needs to find in the audit trail afterwards, and
-            # without this line it would leave no trace at all.
+            # which is where every other denial is recorded. Without this line
+            # a call made while the edge is cut off from the platform would
+            # leave no trace at all.
             if not internal:
                 audit.record("denial", connector_id, "",
                              {"reason": "policy stale", "capability": capability})
@@ -269,7 +224,7 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
                     f"empty one would change what the broker is asked to do, "
                     f"rather than ask it less")
             if "account" in CAPABILITIES[capability].args and not wanted.get("account"):
-                if inferred := await _infer_account(capability, spec):
+                if inferred := await _infer_account(spec):
                     wanted["account"] = inferred
             tool, broker_args = resolve(capability, cap, wanted)
         except (CapabilityError, ConnectorError, ValueError) as e:
@@ -295,7 +250,7 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
         # wins its own fields, and provenance only fills what an error payload
         # left blank.
         found = {"capability": capability, "connector": cid, "tool": tool, **out}
-        if out.get("is_error") or CAPABILITIES[capability].is_write:
+        if out.get("is_error"):
             return found
         data = extract(capability, cap, out.get("data"))
         if data is None and CAPABILITIES[capability].is_list:
@@ -316,14 +271,12 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
     @mcp.tool()
     async def call_connector(connector_id: str, tool: str, args_json: str = "{}") -> str:
         """Call one tool on a configured connector (broker or platform), in
-        that connector's OWN vocabulary. The six model-facing capability tools
-        (list_accounts, get_balance, list_positions, get_quote, list_orders,
-        cancel_order) do the same work in one shared vocabulary and are what
-        you want unless a broker offers something they do not cover. A
-        connector's declared raw order tool is refused here: an order reaches
-        the broker only as an order proposal the owner approves on the
-        platform (propose_order). A write the local guardrails send for
-        approval is refused the same way."""
+        that connector's OWN vocabulary. The five capability tools
+        (list_accounts, get_balance, list_positions, get_quote, list_orders)
+        do the same work in one shared vocabulary and are what you want unless
+        a broker offers a read they do not cover. Brokers are read-only here:
+        a broker tool whose name does not read, and that the broker itself
+        does not mark read-only, is refused."""
         try:
             args = json.loads(args_json or "{}")
         except json.JSONDecodeError as e:
@@ -335,17 +288,6 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
                 "is_error": True,
                 "error": f"platform tool {tool!r} is reserved for local edge correspondence",
             })
-        from nakagai_edge.hub import ConnectorError
-        try:
-            order = hub.spec(connector_id).capabilities.get("place_order")
-        except (ConnectorError, ValueError):
-            order = None
-        if order is not None and tool == order.tool:
-            audit.record("denial", connector_id, tool, {
-                "reason": CANONICAL_ORDER_REQUIRED["error"],
-                "code": CANONICAL_ORDER_REQUIRED["code"],
-            })
-            return json.dumps(CANONICAL_ORDER_REQUIRED)
         return json.dumps(await _guarded(connector_id, tool, args), default=str)
 
     @mcp.tool()
@@ -362,9 +304,8 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
     @mcp.tool()
     async def list_connectors() -> str:
         """Every configured connector, whether it is enabled, and what it can be
-        asked to do: `capabilities` lists the connector's internal capability
-        maps. Read it before calling one, rather than discovering the gap as a
-        refusal. The place_order map serves owner-approved proposals only."""
+        asked for: `capabilities` lists the connector's capability maps. Read
+        it before calling one, rather than discovering the gap as a refusal."""
         if (stale := _gate()) is not None:
             return stale
         return json.dumps(hub.status(), default=str)
@@ -383,24 +324,13 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
         status["schema_error"] = schema_error(state)
         return json.dumps(status, default=str)
 
-    @mcp.tool()
-    async def get_approval(approval_id: str) -> str:
-        """Status of one approval on the platform, by id: whether the owner
-        approved it and what the broker then answered."""
-        if (stale := _gate()) is not None:
-            return stale
-        rec = hub.approvals.get(hub.account_key, approval_id)
-        if rec is None:
-            return json.dumps({"is_error": True, "error": f"no approval {approval_id!r}"})
-        return json.dumps(rec.public(), default=str)
-
-    # ---- the six model-facing capability tools -------------------------
+    # ---- the five capability tools --------------------------------------
     #
     # One vocabulary, learned once, spoken to any broker. Each tool resolves
     # to (connector, tool, args) through that connector's own map and then
     # goes down `_guarded` like everything else: same guardrail
-    # classification, same approval policy, same audit record. These decide
-    # WHAT to call and never WHETHER it is allowed.
+    # classification, same audit record. These decide WHAT to call and never
+    # WHETHER it is allowed.
 
     @mcp.tool()
     async def list_accounts(connector_id: str = "") -> str:
@@ -416,8 +346,7 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
         guess about which brokerage you meant.
 
         The list is the BROKER's, not the owner's policy: an account can be
-        listed here and still be refused for a write, or refused entirely. See
-        `list_connectors` for what each connector allows.
+        listed here and still be refused by the other tools.
         """
         return json.dumps(await _capability_call("list_accounts", connector_id),
                           default=str)
@@ -434,8 +363,8 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
 
         `connector_id` may be omitted when exactly one enabled broker declares
         this capability. `account` may be omitted when it is unambiguous: one
-        account across the owner's allow and read tiers, or, when no tiers are
-        configured at all, one account on the broker. Otherwise name it, using
+        account listed by the owner, or, when the owner listed none, one
+        account on the broker. Otherwise name it, using
         `list_accounts`.
 
         This is a live broker read, not a cached figure. For the owner's own
@@ -460,9 +389,9 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
 
         `connector_id` and `account` follow the same rules as `get_balance`.
 
-        This says what the BROKER holds. It does not say what is protected: a
-        position with a live stop and one with nothing watching it look
-        identical here. `get_open_risk` is the tool that tells those apart.
+        This says what the BROKER holds, not what is protected. Nakagai
+        watches no stop; a stop order resting at the broker is in
+        `list_orders`.
         """
         return json.dumps(
             await _capability_call("list_positions", connector_id,
@@ -499,8 +428,6 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
         brokers do not agree on what the states mean and inventing a shared
         set here would flatten a distinction you may need.
 
-        `order_id` is what `cancel_order` takes.
-
         `connector_id` and `account` follow the same rules as `get_balance`.
         `status` is an optional filter passed through to the broker in its own
         spelling; omit it to accept whatever that broker returns by default,
@@ -509,28 +436,6 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
         return json.dumps(
             await _capability_call("list_orders", connector_id,
                                    {"account": account, "status": status}),
-            default=str)
-
-    @mcp.tool()
-    async def cancel_order(order_id: str, connector_id: str = "",
-                           account: str = "") -> str:
-        """Cancel a working order. On success `data` holds the broker's own
-        answer. A connector whose guardrails require the owner's approval for
-        a cancel refuses it here; the owner cancels at the broker instead.
-
-        Treat the order as still live until `list_orders` says otherwise. An
-        order can fill while a cancel is in flight; a cancel is a request to
-        the broker, never a guarantee about what already happened there.
-
-        `order_id` is the `order_id` from `list_orders` on the same connector;
-        ids are not portable between brokers. `connector_id` may be omitted
-        only when one connector declares this capability. A cancel is a write,
-        so the account, when the broker's map needs one, must be write-allowed.
-        """
-        return json.dumps(
-            await _capability_call("cancel_order", connector_id,
-                                   {"order_id": order_id, "account": account},
-                                   required=("order_id",)),
             default=str)
 
     @mcp.tool()
@@ -625,41 +530,6 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
             return json.dumps(await reporter.snapshot_and_push(), default=str)
         except Exception as e:  # noqa: BLE001 (tool surface: report, don't crash)
             return json.dumps({"is_error": True, "error": str(e)})
-
-    @mcp.tool()
-    async def get_open_risk() -> str:
-        """Every position this edge is supervising, with its risk in R.
-
-        R is the entry-to-stop distance, so one position's risk is directly
-        comparable to another's. `guarded` false means NOTHING will exit that
-        position if its stop is touched. A non-empty `ledger_fault` means the
-        ledger itself was lost: an empty position list then says nothing about
-        what the broker is actually holding, so treat everything as unguarded
-        until it is restored. Not gated on policy freshness: an agent needs to
-        see its own open risk most urgently when things are degraded."""
-        from nakagai_edge.edge.brake import armed, disarmed_positions
-        from nakagai_edge.edge.supervision import ledger_fault, open_risk
-        is_armed, off = armed(state), disarmed_positions(state)
-        try:
-            quotes = await _quotes(hub, state, brake.quote_symbols())
-            prices = {symbol: q["price"] for symbol, q in quotes.items()}
-        except Exception:  # noqa: BLE001 (a dead quote feed must not hide the book)
-            prices = {}
-        # Same brake_armed/off feed the top-level fields below: a `guarded`
-        # that disagreed with `armed`/`disarmed_positions` in the same payload
-        # would be self-contradictory, not just wrong.
-        rows = open_risk(state, prices, brake_armed=is_armed, disarmed=off)
-        # Heat answers "what if every stop hit at once", so a position that has
-        # already closed does not belong in it. The rows keep every record: a
-        # fired or outcome_unknown position is still something the owner needs
-        # to see, it just carries no open risk.
-        heat = sum(r["open_risk"] for r in rows if r["state"] not in TERMINAL)
-        return json.dumps({
-            "armed": is_armed,
-            "disarmed_positions": sorted(off),
-            "ledger_fault": ledger_fault(state),
-            "portfolio_heat": round(heat, 2),
-            "positions": rows}, default=str)
 
     # Client-neutral skill delivery. A client with file-based skills installs
     # them (see `nakagai-edge connect`); a client without still reads exactly
@@ -760,10 +630,9 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
 
         MCPServer fills every omitted optional with its default before we see it,
         so forwarding the lot would put keys in the call that
-        `call_connector("nakagai-mcp", ...)` never carries, and those args are
-        what an approval record shows the owner. Dropping one cannot change
-        what the platform does: the value came from the platform's own schema,
-        so sending it and omitting it are the same call.
+        `call_connector("nakagai-mcp", ...)` never carries. Dropping one
+        cannot change what the platform does: the value came from the
+        platform's own schema, so sending it and omitting it are the same call.
         """
         return {k: v for k, v in kwargs.items()
                 if not (k in defaults and v == defaults[k]
@@ -834,77 +703,8 @@ def create_edge_mcp(state: EdgeState, hub, client: PlatformClient, audit: EdgeAu
     return mcp
 
 
-async def _quotes(hub, state: EdgeState, symbols: list[str]) -> dict:
-    """Full normalized quotes for the supervised symbols, per connector.
-
-    The one broker read the brake's whole existence depends on. It is meant to
-    be a read, and only the guardrail config makes it one: whatever tool a
-    connector's `get_quote` map names MUST still be classified read-only,
-    either by the downstream's own readOnlyHint or by the owner's
-    `read_only_tools` glob. Otherwise classify_write's `unknown_is_write` calls
-    it a write, and check_accounts then denies a write that names no account
-    whenever account tiers exist. That denial is SILENT from the brake's side:
-    no price, no breach, no fire, and every display still saying guarded. The
-    map moved the tool NAME out of this module; it did not move that
-    requirement, which now has to hold once per connector rather than once in
-    total.
-
-    A connector that will not answer contributes nothing: no quote means no
-    tick for that symbol, which means no fire, which is the safe direction but
-    NOT a quiet one. brake.tick counts the silence and raises a famine signal,
-    which is the only thing that tells the denial above apart from a brake that
-    is simply watching a quiet price.
-
-    Returns {symbol: full quote}, ts and book included, never a bare price:
-    see the comment on Brake.tick for why that distinction matters.
-    """
-    wanted: dict = {}
-    for rec in load_positions(state).values():
-        if rec["symbol"] in symbols:
-            wanted.setdefault(rec["connector_id"], set()).add(rec["symbol"])
-    out: dict = {}
-    for connector_id, syms in wanted.items():
-        try:
-            cap = hub.spec(connector_id).capability("get_quote")
-            tool, args = resolve("get_quote", cap, {"symbols": sorted(syms)})
-            got = await hub.call(
-                connector_id, tool, args, account_key=hub.account_key
-            )
-        except Exception as e:  # noqa: BLE001 (one connector, never the sweep)
-            # CapabilityError lands here too: a connector that never declared
-            # get_quote is skipped by name rather than dialed on a guessed tool
-            # name, and rather than taking every other connector's quotes down
-            # with it.
-            logging.getLogger("nakagai.edge").warning(
-                "no quotes from %s this tick: %s", connector_id, e)
-            continue
-        # The moment WE received this batch, not any timestamp the broker
-        # supplied (brokers rarely stamp a quote): normalize_quote requires
-        # this so usable()'s freshness check has a real receipt time to
-        # measure against, not the tick's own later clock read.
-        received_at = time.time()
-        rows = extract("get_quote", cap, (got or {}).get("data"))
-        if rows is None:
-            # The broker answered with something this map cannot read. Treated
-            # exactly like a connector that would not answer at all: no ticks
-            # from it, which brake.tick counts as famine and says out loud. An
-            # empty list here would be silence the brake cannot tell apart from
-            # a quiet price.
-            logging.getLogger("nakagai.edge").warning(
-                "%s answered get_quote with something its map cannot read; no "
-                "quotes from it this tick", connector_id)
-            continue
-        for row in rows:
-            quote = normalize_quote(row, received_at)
-            if quote:
-                # `symbol` is a required field of the capability, so every row
-                # extract kept carries one, already upper-cased.
-                out[row["symbol"]] = quote
-    return out
-
-
-async def _loops(state: EdgeState, hub, client: PlatformClient, audit: EdgeAudit,
-                 reporter, brake: Brake, fills, closed):
+async def _loops(state: EdgeState, hub, client: PlatformClient, reporter,
+                 fills, closed):
     async def syncer():
         while True:
             await asyncio.to_thread(sync_once, state, client)
@@ -917,7 +717,7 @@ async def _loops(state: EdgeState, hub, client: PlatformClient, audit: EdgeAudit
                 # stays cheap at a sixty-second cadence.
                 #
                 # Best-effort: a platform that is down must not stop the edge
-                # from serving its agent. Caught broadly, like executor() below:
+                # from serving its agent. Caught broadly, like the loops below:
                 # EdgeClientError and httpx.HTTPError cover a rejected token or
                 # an unreachable platform, but this loop runs forever and a
                 # single uncaught exception (a non-JSON 200 body raising
@@ -932,43 +732,14 @@ async def _loops(state: EdgeState, hub, client: PlatformClient, audit: EdgeAudit
                 logging.getLogger("nakagai.edge").warning(
                     "connector status not reported to the platform this "
                     "cycle: %s", e)
-            try:
-                # Warrants expire in 24h; a position held longer needs this to
-                # keep its exit authority alive. A platform without the
-                # endpoint 404s here, which is a non-event: existing warrants
-                # keep working until they expire, and a failed renewal
-                # disarms nothing, so this logs at debug rather than warning.
-                ask = renewal_request(state)
-                if ask:
-                    out = await asyncio.to_thread(client.renew_warrants, ask)
-                    apply_renewals(state, out.get("warrants") or {})
-            except Exception as e:  # noqa: BLE001
-                logging.getLogger("nakagai.edge").debug(
-                    "warrants not renewed this cycle: %s", e)
             await asyncio.sleep(SYNC_INTERVAL_S)
-
-    async def executor():
-        while True:
-            try:
-                if await poll_once(hub, state, client, audit):
-                    # Something just reached a terminal state, so a write may
-                    # have executed: refresh the owner's figures now instead
-                    # of waiting out the timer. Denials over-trigger this
-                    # harmlessly (the sweep is read-only and the reporter is
-                    # rate-limited); missing a real execution would not be
-                    # harmless in the other direction.
-                    await reporter.snapshot_and_push()
-            except Exception:
-                pass  # next pass retries; the journal has the details
-            await asyncio.sleep(EXECUTOR_INTERVAL_S)
 
     async def portfolio_loop():
         while True:
             try:
                 # Same broad-catch posture as syncer() above, same reason:
                 # this loop runs forever and no single bad cycle may kill it.
-                doc = await reporter.snapshot_and_push()
-                reconcile(state, doc)
+                await reporter.snapshot_and_push()
             except Exception as e:  # noqa: BLE001
                 logging.getLogger("nakagai.edge").warning(
                     "portfolio snapshot failed this cycle: %s", e)
@@ -997,23 +768,9 @@ async def _loops(state: EdgeState, hub, client: PlatformClient, audit: EdgeAudit
                     "closed trades sweep failed this cycle: %s", e)
             await asyncio.sleep(FILLS_INTERVAL_S)
 
-    async def brake_loop():
-        while True:
-            try:
-                symbols = brake.quote_symbols()
-                if symbols:
-                    await brake.tick(await _quotes(hub, state, symbols),
-                                     time.time())
-            except Exception as e:  # noqa: BLE001 (a brake that dies is no brake)
-                logging.getLogger("nakagai.edge").warning(
-                    "brake tick failed this cycle: %s", e)
-            await asyncio.sleep(BRAKE_INTERVAL_S)
-
     return [asyncio.create_task(syncer(), name="syncer"),
-            asyncio.create_task(executor(), name="executor"),
             asyncio.create_task(portfolio_loop(), name="portfolio_loop"),
-            asyncio.create_task(fills_loop(), name="fills_loop"),
-            asyncio.create_task(brake_loop(), name="brake_loop")]
+            asyncio.create_task(fills_loop(), name="fills_loop")]
 
 
 def run(root, port: int = 8330) -> bool:
@@ -1023,9 +780,7 @@ def run(root, port: int = 8330) -> bool:
     Those two refusals come first and are clean exits (status 0) on purpose.
     The login service restarts the daemon only after a failed exit, so a
     refusal stays down instead of looping; and a second daemon must not get as
-    far as the pidfile (it would overwrite the live daemon's record) or
-    `recover_interrupted` (it would mark the live brake's in-flight exit
-    `outcome_unknown`).
+    far as the pidfile, where it would overwrite the live daemon's record.
     """
     import sys
 
@@ -1050,27 +805,19 @@ def run(root, port: int = 8330) -> bool:
     # that cannot write this still serves.
     write_pidfile(state, port=port)
 
-    hub = build_hub(state, client)
+    hub = build_hub(state)
     audit = EdgeAudit(state)
     reporter = PortfolioReporter(state, hub, client)
     fills = FillsReporter(state, hub, client)
     closed = ClosedTradesReporter(state, hub, client)
-    brake = Brake(state, hub, client, audit)
-    for pid in recover_interrupted(state):
-        # Spent its warrant, then the edge stopped before the broker answered.
-        # Never retried, always surfaced.
-        audit.record("error", "", "brake",
-                     {"position_id": pid,
-                      "error": "exit in flight when the edge stopped"})
-    mcp = create_edge_mcp(state, hub, client, audit, reporter, brake)
+    mcp = create_edge_mcp(state, hub, client, audit, reporter)
 
     async def main():
         # Before a single client connects, so the first tool list is the whole
         # surface. It never raises: a platform that will not answer costs the
         # promoted names, not the daemon.
         await mcp.promote_platform_tools()
-        tasks = await _loops(state, hub, client, audit, reporter, brake, fills,
-                             closed)
+        tasks = await _loops(state, hub, client, reporter, fills, closed)
         try:
             # The bind address is an argument to the serve call, not a field on
             # `mcp.settings`: MCPServer.settings carries the construction-time

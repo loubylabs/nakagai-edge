@@ -5,91 +5,61 @@ the only place a broker credential is ever written to disk. Your agent talks to
 exactly one MCP endpoint, the edge, and never sees a token. The platform never
 sees one either.
 
-Version 0.11.3 is the current release. Its bundled skills read the platform's
-`get_signals` summary, one entry per stock per session, and `connect` updates
-the installed copies unless you edited them. The research skills live in the
-public pack `loubylabs/nakagai-skills` (see "Skills"). `setup` checks a stored broker
-login before it trusts it, and opens the browser when the broker has ended
-that session (see "Quickstart"). `nakagai-edge update` installs the
-newest release and restarts the edge onto it, in one command you run (see
-"Quickstart"). `setup` asks nothing and ends with the
-edge running in the background as a login service that starts by itself at
-login (see "Quickstart"), and each connector report says whether the broker
-needs a login again (`auth_state`, see "Connector report"). It reports each
-broker's own closed
-trades with the profit or loss the broker realized on them (see "Closed
-trades"), and sends history from before you connected only when you turn that
-on for the broker. Autopilot and execution candidates are
-removed: orders reach a broker only as owner-approved order proposals. It
-speaks proposal protocol 1: when an
-outside agent proposes an order on the platform and the owner approves it, the
-edge picks up the signed grant, verifies the signature, re-derives the order
-through its own `place_order` map, sole broker and sole allowed account, and
-submits it once. Protocol 1 carries only a good-till-cancelled buy limit with a
-protective stop below the limit. Any mismatch, an expired grant, a disarmed
-brake, or a rulebook changed since the grant refuses before the broker is
-contacted, and the platform is told why. A durable local ledger means one
-proposal is submitted at most once, even across a lost report or a second
-grant. The edge's pickup is what tells the platform it can carry a proposal
-out, so an older edge never receives one.
+It reads from your broker and never writes to it. Your accounts, balances,
+positions, orders and closed trades come in, and the edge sends no order (see
+"Your broker is read-only" for how it tells a read from a write).
 
-Its platform-integration tests follow
-account-owned broker rulebooks and the retired platform login. Every order
-waits for the owner's tap on the platform. Account refusals name only the refused
-account, and a broker whose account list is empty takes no write until its owner
-confirms one. Platform tool promotion preserves declared
-string arguments byte-for-byte, including JSON-looking strings, and publishes
-nested object arguments as self-contained schemas. It expands bounded local schema
-references before building the forwarded signature, while an unsupported schema
-leaves only that tool unpromoted and available through `call_connector`.
+## Release notes: 0.12.0
 
-An order proposal the owner approved is the only order entry. Local policy or
-the brake can still refuse its execution. A raw `call_connector` request whose
-tool exactly matches the selected connector's declared
-`capabilities.place_order.tool` is refused before dispatch with
-`canonical_order_required`. A write the local guardrails send for approval is
-refused too, pointing at `propose_order`: the platform holds no queue for a
-local write to wait in. Other raw connector operations remain available.
+**The edge no longer places orders.** The whole order path is gone: order
+proposals, approvals, signed grants, exit warrants and the brake. In its place
+is one rule: a broker tool that is not a read, by its name or by the broker's
+own hint, is refused. Everything that reads is unchanged.
 
-After broker acceptance, the edge durably stores the exact platform execution
-report beside the submitted intent. It retries that report until the platform
-acknowledges it and never repeats the broker order. Fill supervision starts only
-after that acknowledgement. An accepted result without a declared broker order
-id stays submitted and alerts the owner that the outcome cannot be attributed
-safely.
+What you will notice:
 
-Every local approval queue operation still requires an explicit `account_key`.
-A paired edge uses its stable `agent_id` for that key. The key stays local; the
-hosted platform resolves account authority from the bearer token.
+- **The brake is gone, so the edge watches no stop.** If an older edge was
+  watching a position for you, put a stop order in at your broker before you
+  upgrade. `nakagai-edge brake status` on the old version lists them.
+- `nakagai-edge brake` is removed, and so is `--force` on `setup`, `service`,
+  `restart` and `update`. It overrode the brake and nothing else.
+- The tools `cancel_order`, `get_approval` and `get_open_risk` are removed, and
+  portfolio rows no longer carry `guarded`.
+- `get_connector_status` and the connector report say `allow_writes: false` for
+  every broker, whatever the synced policy says.
+- A broker whose read tools have names like `holdings` must publish
+  `readOnlyHint: true` for them. A `read_only_tools` entry no longer does it.
 
-The queue exposes two bounded owner reads. `history(account_key, statuses=...,
-limit=..., before=...)` returns uncleared records in terminal-occurrence order.
-`attention(account_key, limit=..., after=...)` returns pending and
-outcome-unknown records with an exact account-scoped total and oldest time.
-Both file and PostgreSQL modes apply the account predicate before ordering,
-cursoring, and limiting. Neither read derives tenant authority from stored data.
+It works with a platform that still has an order path and with one that does
+not. A registry entry that still maps `place_order` is read without it.
+
+**Upgrading.** `nakagai-edge update`, as usual. If you ran `update --force` from
+0.11, the new version is installed but its restart stops with `unrecognized
+arguments: --force`, and the old code keeps serving. Finish it with:
+
+```bash
+nakagai-edge restart
+```
 
 ## Why an edge exists
 
 Broker credentials could live on the platform host. That topology has two
 problems no amount of hardening fixes: one platform compromise exposes every
-user's brokerage, and if the platform holds the token and makes the broker
-call, the platform placed the trade. The fix is a custody split:
+user's brokerage, and you would have to take the platform's word for what it
+does with the login. The fix is a custody split:
 
 - **Control plane: the platform (`api.nakag.ai`).** Source of truth for
   everything that is not a broker secret: settings, the mandate, the monitor
   watchlist (what an account watches), strategy configs, the
-  connector registry, guardrail policy, and the approval queue and its signing
-  key. It issues *signed decisions*.
-  It never dials a broker and never executes an edge-origin trade.
+  connector registry and guardrail policy. It never dials a broker.
 - **Data plane: the edge (this package, user-run).** Sole holder of broker
   credentials, stored locally under mode-0600 token files. Serves MCP on
-  `127.0.0.1` to the agent, dials brokers with local credentials, and dials
+  `127.0.0.1` to the agent, reads from brokers with local credentials, and dials
   the platform as just another connector using the agent's own token.
 
 **One-endpoint topology.** Your agent points at one URL,
 `http://127.0.0.1:8330/mcp/`, and finds the whole surface there: the edge's own
-tools (the broker vocabulary, approvals, the brake, check-in and chat) beside
+tools (the broker vocabulary, check-in and chat) beside
 the platform's own tools, which the edge promotes to first-class names when it
 starts. `get_signals`, `get_mandate`, `get_roster`, `run_screen` and the rest
 are called by name, not through a generic escape hatch.
@@ -132,9 +102,7 @@ lags: the edge needs two refusals before it remembers one, which can take a
 few minutes after it starts. With nothing running and no service, setup
 connects to the broker with the tokens itself, and two refusals a few seconds
 apart are an ended login. Then it says the saved login has ended, opens the
-browser, and restarts the login service onto the new login (while the brake
-watches an open position that restart needs `--force`; the running edge reads
-the new login on its next connect either way). No network or a timeout
+browser, and restarts the login service onto the new login. No network or a timeout
 changes nothing, and `--no-login` skips the check altogether.
 
 The service starts with your `PATH` (existing absolute directories only) and
@@ -154,8 +122,6 @@ Flags change the defaults:
   it later, `nakagai-edge login <id>`.
 - `--foreground` serves in this terminal instead of installing the service.
 - `--no-run` stops after the login: no service and no server.
-- `--force` hands a running edge to the service even while the brake watches
-  an open position.
 
 `setup` is idempotent: re-running it on a healthy edge leaves the running
 service alone, and it is also the repair path when something has drifted. The individual steps remain available: `nakagai-edge pair`, then
@@ -171,8 +137,7 @@ nakagai-edge service status      # installed | not installed | unsupported, as J
 ```
 
 `install` replaces a unit that is already there, so running it twice is safe.
-It refuses on an unpaired edge, while the brake watches an open position
-(`--force` overrides, on `uninstall` too), when something it cannot prove is
+It refuses on an unpaired edge, when something it cannot prove is
 its own holds the port, and when the installed unit belongs to a different
 edge root (`NAKAGAI_EDGE_ROOT`). If the service manager will not load the unit,
 it removes the unit and starts the edge detached again, so the edge keeps
@@ -197,8 +162,7 @@ the daemon it can prove is its own, then relaunches through the same install
 you invoked it from, detached, with output appended to
 `~/.nakagai/edge/edge.log`. Either way it comes back on the port the old daemon
 served, takes no `--port`, and waits for the port to answer before reporting
-success. It refuses rather than guessing: while the brake is watching an open
-position (`--force` overrides), and when something is on the port that this
+success. It refuses rather than guessing when something is on the port that this
 edge cannot prove is its own, which is what a daemon started before the pidfile
 existed looks like. That first restart on an existing machine is still done by
 hand. The stop is SIGTERM and only SIGTERM; a process holding your broker
@@ -213,8 +177,7 @@ nakagai-edge update
 It asks the package index for the newest release, runs
 `uv tool upgrade nakagai-edge`, and then runs `nakagai-edge restart` from the
 new code. You start it; the edge never starts it for you. It refuses before
-it changes anything: when the index does not answer, while the brake is
-watching an open position (`--force` overrides), when something is on the port
+it changes anything: when the index does not answer, when something is on the port
 that this edge cannot prove is its own, and on any install that is not the
 `uv tool` one, where it prints that install's own lines instead. With no edge
 running and no login service, it upgrades and starts nothing.
@@ -304,15 +267,15 @@ enters your agent's config.
 
 ### What is on the endpoint
 
-The edge serves its own broker, approval, check-in, and room-aware chat tools,
+The edge serves its own broker, check-in, and room-aware chat tools,
 then promotes the eligible platform tools to first-class names. Local tools win
 when a name overlaps. Nothing is exposed twice or prefixed. `await_events` is
 never promoted into the edge MCP server. `nakagai-edge listen` is the event
 reader for an edge-connected agent.
 
 A promoted name is the same call typed a shorter way. It travels the same
-guarded door as `call_connector`: the same classification, the same approval
-policy, the same audit record, and the same refusal once cached policy goes
+guarded door as `call_connector`: the same classification, the same policy, the
+same audit record, and the same refusal once cached policy goes
 stale. Promotion changed which names exist, not what any of them is allowed to
 do.
 
@@ -333,9 +296,8 @@ Six skills ship inside the wheel:
 - **`pair-agent`**: pair a new agent with the hosted platform, directly or
   through an edge, and run the first-session protocol.
 - **`verify-edge`**: the health ladder, from the local edge up to the platform
-  relay, with an opt-in write-path drill through approvals.
-- **`daily-brief`**: signals, open risk, portfolio and pending approvals in one
-  pass.
+  relay.
+- **`daily-brief`**: signals, holdings and open orders in one pass.
 - **`nakagai-chat`**: hold the owner's live chat channel open and answer
   messages as they arrive.
 - **`verify`**: launch an isolated local platform and verify web, API, and MCP
@@ -404,7 +366,7 @@ Notes that matter:
   answering; it says on stderr how many it skipped.
 * **Read the envelope before acting.** `response_required` is server-authored.
   An addressed `agent_msg` can be context only, while an `agent_request` can
-  require a response. Signals and approvals are emitted as non-actionable
+  require a response. Signals are emitted as non-actionable
   context when their registered renderer admits them. Hidden or unregistered
   events advance the cursor without becoming stdout lines.
 * **The listener does not spend agent turns unless you opt in.** Pass
@@ -432,37 +394,48 @@ Notes that matter:
   Desk and are never a private agent channel.
 * **Chat is never mandate-gated.**
 
-## The write path
+## Your broker is read-only
 
-1. **Proposal.** An agent proposes one order on the platform with
-   `propose_order`. A write the edge's own guardrails send for approval is
-   refused locally and points there instead.
-2. **The owner approves it by hand in the web app.** Nothing else approves.
-3. **Signed grant.** On approve, the platform signs an Ed25519 artifact:
-   `{approval_id, agent_id, connector_id, tool, args_hash, account,
-   proposal_id, expires_at}`.
-4. **Edge adopts, verifies and executes.** The edge re-derives the order
-   through its own `place_order` map, checks the signature, recomputes
-   `args_hash` from its own copy of the arguments, checks expiry, and re-runs
-   guardrails against its own synced policy before the broker is ever dialed.
-5. **Execution report.** The edge ships the outcome back and the approval
-   record closes.
+This package has no code that places, changes or cancels an order, and it
+refuses to pass such a call on for your agent. Trade in your broker's own app,
+or give your agent your broker's own connector.
 
-The platform never holds a broker credential at any point in this chain. It
-authorizes; the edge acts.
+Every tool call to a connector passes one check before it leaves this machine.
+For anything but the Nakag.ai platform itself, the tool must read, judged by:
+
+- **Its name.** A name that holds a write word anywhere (`place_equity_order`,
+  `placeorder`, `position_close`, `get_or_open_position`) is refused, whatever
+  the broker says about it. Otherwise a name that starts with a read verb
+  (`get_`, `list_`, `search`, `review_`) passes. One exception: `open`, `closed`
+  and `buying` straight after the read verb describe what is read, as in
+  `get_open_orders`.
+- **The broker's own word.** Any other name passes only when the broker itself
+  publishes `readOnlyHint: true` for it.
+
+**What this trusts.** The name your broker gives a tool, and its
+`readOnlyHint`. It does not see what a tool does once called. A broker tool
+that trades under a name like `get_balance`, or under a name that says nothing
+while marked read-only, would go through.
+
+**What it does not trust.** Your agent's arguments, and the policy the platform
+syncs. That policy can only narrow the rule: its `write_tools`, `tools.deny`, a
+`tools.allow` list, the account lists and `approvals.require_for` can each refuse
+a read, and its `allow_writes`, `read_only_tools` and `unknown_is_write` are
+ignored for a broker. The platform's own tools are the exception to the whole
+check, and a connector counts as the platform only when it connects over HTTP
+with this edge's agent token.
 
 ## The capability layer
 
 A broker connector is a downstream MCP server with its own name for everything:
-its own tool for placing an order, its own key for an account, its own field
+its own tool for listing orders, its own key for an account, its own field
 for a position's quantity. When those names live in the edge, a second broker
-is not a config change, and the failure is not a loud one. The brake stops
-seeing positions while every display goes on reporting them as guarded.
+is a code change rather than a config change.
 
-So the generic broker surface knows eight things a broker can be asked to do, and nothing about
-how any particular broker spells them: `list_accounts`, `get_balance`,
-`list_positions`, `get_quote`, `list_orders`, `list_closed_trades`,
-`place_order`, `cancel_order`.
+So the generic broker surface knows six things a broker can be asked for, and
+nothing about how any particular broker spells them: `list_accounts`,
+`get_balance`, `list_positions`, `get_quote`, `list_orders` and
+`list_closed_trades`.
 
 Code owns the meaning and the type of every canonical field. `quantity` is a
 number, `symbol` is upper-cased, `side` is `buy` or `sell`. A connector's map
@@ -470,13 +443,9 @@ owns location only: which downstream tool, which argument keys, which response
 paths. That split is the safety property. A wrong map produces a visibly wrong
 number or an extraction failure; it can never make `quantity` mean notional.
 
-**The vocabulary is closed on purpose.** These eight cover shares. Options,
-futures and crypto each need their own notional math and their own envelope
-reasoning before they can be let in. Four option contracts at $2.50 compute as
-$10 of notional against a $2,000 per-order cap, when the real exposure is
-$1,000: an option's notional is contracts times premium times the 100
-multiplier. A broker that adds futures tomorrow is refused by default rather
-than waved through under a notional nobody checked.
+**The vocabulary is closed on purpose.** These six cover shares. An option's
+quantity counts contracts, not shares, so options, futures and crypto each need
+their own words before they can be let in.
 
 **Adding a broker is data, not code.** A connector declares its map in the
 registry, so a new brokerage is a registry entry rather than a release of this
@@ -495,101 +464,40 @@ package:
         symbol: [ticker]
         quantity: [qty]
         avg_price: [cost]
-    place_order:
-      tool: submit
-      args:
-        symbol: ticker
-        side: action
-        order_type: kind
-        quantity: qty
-        limit_price: limit
-        stop_price: trigger
-        time_in_force: tif
-        account: acct
-      outbound_types:
-        symbol: string
-        side: string
-        order_type: string
-        quantity: string
-        limit_price: string
-        stop_price: string
-        time_in_force: string
-        account: string
+    list_orders:
+      tool: orders
+      args: {account: acct, status: state}
+      items: [working]
+      fields:
+        order_id: [ref]
+        symbol: [tkr]
+        side: [action]
+        quantity: [qty]
+        status: [stage]
       values:
         side:
-          buy: [BUY]
-          sell: [SELL]
-        order_type:
-          limit: [LIMIT]
-          market: [MARKET]
+          buy: [BUY, BUY_TO_OPEN, BUY_TO_COVER]
+          sell: [SELL, SELL_TO_CLOSE, SELL_SHORT]
 ```
 
-**A `place_order` map has to name every canonical outbound field**: symbol,
-side, order_type, quantity, limit_price, stop_price, time_in_force, and
-account. The edge reads an executed entry back through symbol, side, quantity,
-limit_price, and stop_price to
-build the ledger record the brake watches, so a map missing one places real
-orders that are then supervised by nothing, absent from `get_open_risk` while
-the Portfolio page still lists them. A connector declaring an incomplete
-`place_order` is refused when the registry is parsed, by name and by which keys
-are missing, rather than found later by a position that had no stop watching
-it. A connector that places no orders at all simply declares no `place_order`.
+A registry written for an older edge may still map `place_order` or
+`cancel_order`. Both are ignored, so the reads beside them keep working.
 
-The executor creates limit entries only. Quantity must be a
-positive whole-share count, and both the limit and protective stop must be
-positive. Market orders carrying either priced field are refused. The only
-market orders the edge constructs are reduce-only warrant exits, and those
-payloads omit both priced fields.
-
-**The order inside `values.side` is load-bearing.** The list is every spelling
-this connector recognizes when it reads a side back off an order, and the first
-entry is the single spelling the edge sends when it places one or builds a
-stop's exit. So list them all, and put first the one that is correct whether the
-order opens or closes. A broker with separate verbs mapped as
-`buy: [BUY_TO_OPEN, BUY_TO_COVER]` sends `BUY_TO_OPEN` for every buy, including
-the one meant to cover a short.
-
-The model-facing broker surface exposes six named tools that work against any
-broker: `list_accounts`, `get_balance`, `list_positions`, `get_quote`,
-`list_orders`, and `cancel_order`. The internal `place_order` capability map
-serves owner-approved proposal execution and supervision only.
+Five of the six are tools an agent calls by name against any broker:
+`list_accounts`, `get_balance`, `list_positions`, `get_quote` and `list_orders`.
+The edge reads `list_closed_trades` for itself.
 `connector_id` is optional only while exactly one enabled broker declares the
 capability. Enable a second and the edge stops filling it in: the call comes
 back naming both brokers and the agent has to say which brokerage it meant.
-Letting registry order decide which broker received an order is not something
-an agent can review or an owner can predict, so this is the one place the layer
-gets louder rather than quieter as brokers are added.
 
-`call_connector` remains the raw escape hatch for a broker tool outside the
-vocabulary. A connector's declared `place_order` tool is the exact exception:
-calling that raw name returns `canonical_order_required`, so every order starts
-from an order proposal the owner approved. Other raw operations still use the
-same guardrails and audit record, and one the guardrails send for approval is
-refused.
-
-**Three read-only classifications, each of which fails silently.** An
-unclassified tool counts as a write (`unknown_is_write`, fail closed), and
-`check_accounts` denies a write that names no account whenever account tiers
-exist, and every write on a broker with no tiers at all. That pair is right for an agent and wrong for the edge acting on its own
-behalf, so any tool the edge dials for itself has to be classified read-only,
-either by the downstream server's own `readOnlyHint` or by the owner's
-`read_only_tools` glob:
-
-- **A connector's `get_quote` tool.** Otherwise the brake goes blind: no price,
-  no breach, no fire, and every display still saying guarded.
-- **A connector's `list_accounts` tool.** Otherwise account inference is sent
-  for approval and refused instead of answering the question it was asked.
-- **Anything else the edge dials on its own behalf**, for the same reason. The
-  map moved the tool names out of the edge; it did not move this requirement,
-  which now has to hold once per connector rather than once in total.
+`call_connector` remains the raw escape hatch for a broker read outside the
+vocabulary. It goes through the same guardrails and audit record.
 
 **The bundle schema gate.** The edge refuses a policy bundle whose
 `schema_version` it does not understand. `ConnectorSpec` reaches the platform
 through PyPI and pydantic ignores unknown fields, so an edge running ahead of
 the platform would parse the older bundle cleanly and simply not find what the
-newer shape carries. Losing the capability map that builds a stop's exit order
-records every supervised position as unguarded while every display still calls
-it guarded. Refusing beats half-understanding. A refused bundle leaves the
+newer shape carries. Refusing beats half-understanding. A refused bundle leaves the
 previous registry untouched and does not stamp freshness, so the cached policy
 goes on aging and everything is refused once the TTL lapses. `nakagai-edge sync`
 reports the refusal on the spot and `nakagai-edge status` carries a
@@ -599,76 +507,24 @@ upgrade whichever side is behind, or pin an older `nakagai-edge`.
 **Two things a registry entry must get right.** Both are the connector author's
 job and both fail silently:
 
-- **Every broker connector must declare `place_order.values.side`.** There is
-  no default buy/sell vocabulary any more. There used to be a
-  Robinhood-flavored one, and it would have quietly mistranslated the next
-  broker's spelling. Without it an entry's side cannot be classified and the
-  position is recorded `blocked` with the anomaly "unclassifiable order side":
-  visible, unguarded, and never acted on.
+- **`list_orders` and `list_closed_trades` must declare `values.side`.** There
+  is no default buy/sell vocabulary. The list is every spelling this connector
+  uses when it answers, and a side it does not list is left off the row.
 - **A connector whose responses are enveloped must root its scalar capabilities
   with `items:`.** Robinhood wraps everything in `{"data": ..., "guide": ...}`,
   so its `get_balance` needs `items: [data]` and unprefixed field paths beneath
   it. Without that the raw figures ship with the envelope still on and the
   Portfolio page renders blank.
 
-## The brake
-
-Every out-of-sample number in Nakagai's evidence store was measured on a
-strategy that exits. Live, the agent places an entry and goes to sleep. The
-brake is what exits.
-
-When the platform grants an entry it also signs an **exit warrant** scoped to
-that position: reduce-only, capped at the entry quantity, single-use, and
-expiring. The edge watches the position against its approved stop and places a
-market exit when the level is confirmed broken, with no agent and no model
-awake. The warrant is renewed on the ordinary sync cadence.
-
-It is armed by default, because the stop it enforces is one you already
-approved when you stamped the entry. Two properties are deliberate and worth
-knowing:
-
-- **It fires on stale policy and through a platform outage.** Every other path
-  in the edge refuses when policy goes stale, because every other path exists
-  to restrain the agent. The brake's authority is in the signed warrant, and
-  firing only reduces exposure.
-
-```bash
-nakagai-edge brake status              # what is watched, and its risk in R
-nakagai-edge brake off                 # disarm, locally, with no network
-nakagai-edge brake off --position <id> # release one position
-nakagai-edge brake on                  # re-arm stops
-```
-
-The brake does not promise the level. A gap opens a position under its stop and
-the exit goes off at the market, below it. That is what a stop is.
-
-A connector must declare a complete `place_order` capability before its
-positions can be supervised. The canonical market exit uses the same resolver
-as an entry, with `order_type: market`. A connector that cannot express it gets
-a ledger record marked unguarded and shown that way by `get_open_risk` and the
-Portfolio page. A connector that declares no `place_order` at all leaves no
-ledger record to make, so its positions are absent from `get_open_risk`
-entirely; the Portfolio page still shows them unguarded, because a position
-with no record cannot be marked guarded. The Portfolio page is the surface that
-sees both, so it is the one to check before assuming a stop is being watched.
-
 ## The fill journal
 
-Positions you open by hand, in your broker's own app, already reach the
-platform: the portfolio sweep reports what the broker holds, not what the agent
-did, so they are on the Portfolio page like any other. What they lack is
-everything downstream of the supervision ledger. There is no approval behind
-them, so there is no ledger record, no stop, no exit warrant, and nothing that
-will exit them. They are absent from `get_open_risk` and contribute nothing to
-portfolio heat, like any broker position with no supervision record.
-
-The fill journal is what tells the platform they were yours. Every
-`FILLS_INTERVAL_S` (300s) the edge reads each broker's order history through
+The portfolio sweep reports what the broker holds. The fill journal reports the
+trades that got it there. Every `FILLS_INTERVAL_S` (300s) the edge reads each broker's order history through
 its `list_orders` capability, records what it has not seen before, and ships it
 to the platform. A connector that declares no `list_orders` has no history to
 read and is skipped in silence.
 
-Four properties are deliberate:
+Three properties are deliberate:
 
 - **First sight anchors; history is off unless you turn it on.** The first
   sweep of an account records the order ids it finds and ships **nothing**.
@@ -690,16 +546,10 @@ Four properties are deliberate:
   than 365 days.
 - **Rows carry what filled.** `quantity` is what was ordered and
   `filled_quantity`, when the map declares it, is what actually filled.
-- **Attribution joins on the broker's own order id.** When the edge places an
-  order it reads the broker's id for it off the `place_order` map and reports
-  it, so the platform can match a fill to the approval that caused it. A fill
-  no approval claims is one you placed. "Not in the supervision ledger" would
-  not do: a stopless agent order is not in it either.
 - **Nothing labels a position.** A broker's position rows carry no order id, so
-  a holding you bought part of by hand and part through the agent has no clean
-  origin. The Portfolio page therefore says nothing about origin at all, rather
-  than splitting a row by arithmetic that drifts wrong after the first transfer
-  or corporate action. The journal is the record.
+  the Portfolio page says nothing about where a holding came from, rather than
+  splitting a row by arithmetic that drifts wrong after the first transfer or
+  corporate action. The journal is the record.
 
 The journal is local-first: it is written here before the platform is told, so
 an outage costs latency and never a record. The audit trail of what the agent
@@ -746,15 +596,13 @@ that order. A connector declaring no `list_closed_trades` is skipped.
 
 - **Platform unreachable.** The edge caches the bootstrap bundle with a policy
   TTL (default 15 minutes). Reads may continue on the cached policy while the
-  TTL holds; once it expires, everything is refused. Writes are impossible by
-  construction the whole time: an order needs a live owner-signed grant from
-  the platform. An edge that started while the platform was down
-  serves its own 18 tools and none of the promoted ones, since the tool list is
-  built once at startup; run `nakagai-edge restart` once the platform answers.
+  TTL holds; once it expires, everything is refused. An edge that started while
+  the platform was down serves its own 15 tools and none of the promoted ones,
+  since the tool list is built once at startup; run `nakagai-edge restart` once
+  the platform answers.
 - **Revocation.** Revoking an agent takes effect on the agent's next platform
-  call: the bearer token 401s. Writes were already gated on a live platform
-  round trip, so revocation closes them structurally.
-
+  call: the bearer token 401s. The edge can then no longer sync, so its broker
+  reads stop too once the policy TTL lapses.
 - **A newer release exists.** `nakagai-edge status` names it, alongside the
   version the platform ships, and prints the upgrade line for the install shape
   it detected. That is the whole behavior: the edge never updates itself, and

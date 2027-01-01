@@ -34,7 +34,6 @@ class EnvelopeHub:
     nested inside it, exactly as the real connector answers."""
 
     def __init__(self, responses):
-        self.account_key = "ag1"
         self.responses, self.calls = responses, []
 
     def spec(self, connector_id):
@@ -52,7 +51,6 @@ class FlatHub:
     """The same contract with no envelope, for the alien broker."""
 
     def __init__(self, responses):
-        self.account_key = "ag1"
         self.responses, self.calls = responses, []
 
     async def call(self, connector_id, tool, args, **kw):
@@ -239,94 +237,6 @@ async def test_the_first_sweep_anchors_and_ships_nothing(tmp_path):
     r = FillsReporter(_rh_only(tmp_path), _rh_hub([ORDER]), client)
     assert await r.sweep() == []
     assert client.batches == []
-
-
-async def test_fill_sweep_completes_exact_submitted_proposal_before_anchoring(
-        tmp_path):
-    state = _rh_only(tmp_path)
-    state._write_private(state.intents_path, {
-        "approval-1": {
-            "connector_id": "robinhood-trading",
-            "tool": "place_equity_order",
-            "args": {
-                "account_number": "000000001", "symbol": "NVDA",
-                "side": "buy", "type": "limit", "quantity": "60",
-                "limit_price": "112.35", "stop_price": "109.50",
-                "time_in_force": "day",
-            },
-            "args_hash": "frozen", "proposal_id": "proposal-1",
-            "account": "000000001", "phase": "submitted",
-            "broker_order_id": "ord-1",
-            "approval": {
-                "signal_id": "signal-1",
-                "exit_warrant": {
-                    "expires_at": 4_102_444_800.0, "signature": "warrant"},
-            },
-            "broker_result": {"data": {"order_id": "ord-1"}},
-        },
-    })
-    hub = EnvelopeHub({
-        "get_accounts": {"accounts": [{"account_number": "000000001"}]},
-        "get_equity_orders": {"orders": [ORDER]},
-        "get_equity_positions": {"positions": [
-            {"symbol": "NVDA", "quantity": "60"}]},
-    })
-    client = Client()
-
-    await FillsReporter(state, hub, client).sweep()
-
-    from nakagai_edge.edge.remote import intents
-    from nakagai_edge.edge.supervision import load
-    assert intents(state) == {}
-    assert load(state)["approval-1"]["state"] == "armed"
-    assert client.alerts == []
-
-
-async def test_fill_sweep_queries_declared_terminal_states_for_submitted_order(
-        tmp_path):
-    state = _state(tmp_path, [ROBINHOOD_CONNECTOR])
-    state._write_private(state.intents_path, {
-        "approval-1": {
-            "connector_id": "robinhood-trading",
-            "tool": "place_equity_order",
-            "args": {
-                "account_number": "000000001", "symbol": "NVDA",
-                "side": "buy", "type": "limit", "quantity": "60",
-                "limit_price": "112.35", "stop_price": "109.50",
-                "time_in_force": "day",
-            },
-            "args_hash": "frozen", "proposal_id": "proposal-1",
-            "account": "000000001", "phase": "submitted",
-            "broker_order_id": "ord-1", "approval": {},
-            "broker_result": {"data": {"order_id": "ord-1"}},
-        },
-    })
-
-    class TerminalHub(EnvelopeHub):
-        async def call(self, connector_id, tool, args, **kw):
-            self.calls.append((connector_id, tool, dict(args)))
-            if tool == "get_accounts":
-                out = {"accounts": [{"account_number": "000000001"}]}
-            elif args.get("state") == "cancelled":
-                out = {"orders": [{
-                    "id": "ord-1", "symbol": "NVDA", "side": "buy",
-                    "quantity": "60", "state": "cancelled",
-                }]}
-            else:
-                out = {"orders": []}
-            return {"data": {"data": out, "guide": "ignore me"}}
-
-    hub = TerminalHub({})
-    client = Client()
-
-    await FillsReporter(state, hub, client).sweep()
-
-    from nakagai_edge.edge.remote import intents
-    assert intents(state) == {}
-    assert client.alerts == []
-    queried = [args.get("state") for _connector, tool, args in hub.calls
-               if tool == "get_equity_orders"]
-    assert queried == ["filled", "cancelled"]
 
 
 async def test_only_what_appears_after_the_anchor_is_journaled(tmp_path):

@@ -11,8 +11,6 @@ from nakagai_edge.identity import package_version
 
 CHAT_PROTOCOL_VERSION = "2"
 CHAT_PROTOCOL_HEADER = "X-Nakagai-Chat-Protocol"
-PROPOSAL_PROTOCOL_VERSION = "1"
-PROPOSAL_PROTOCOL_HEADER = "X-Nakagai-Proposal-Protocol"
 
 
 class EdgeClientError(Exception):
@@ -121,36 +119,6 @@ class PlatformClient:
             return etag, None
         body = self._check(resp)
         return resp.headers.get("etag", body.get("bundle_version", "")), body
-
-    def granted_proposals(self) -> list[dict]:
-        # Owner-granted orders an outside agent proposed, for THIS edge to
-        # adopt. The header is the protocol evidence: the platform accepts a
-        # proposal only while an edge has recently said it can carry one out.
-        headers = {**self._chat_headers(),
-                   PROPOSAL_PROTOCOL_HEADER: PROPOSAL_PROTOCOL_VERSION}
-        body = self._check(self._client.get(
-            "/api/agent/proposals/granted", headers=headers))
-        items = body.get("proposals") if isinstance(body, dict) else None
-        if not isinstance(items, list):
-            raise EdgeClientError("granted proposals response is malformed")
-        return items
-
-    def get_approval(self, approval_id: str) -> dict:
-        return self._check(self._client.get(f"/api/agent/approvals/{approval_id}"))
-
-    def report_execution(self, approval_id: str, *, ok: bool, result=None,
-                         error: str = "", outcome_unknown: bool = False,
-                         order_id: str = "") -> dict:
-        # `order_id` is the broker's own id for the order this approval placed,
-        # read through the connector's `place_order` map. It is the left side of
-        # the join that tells an owner-placed fill from an agent one: the fill
-        # journal carries the right side, and a fill no approval claims is the
-        # owner's. Empty when the connector declares no path to it, which is
-        # honest rather than a guess; those approvals simply match nothing.
-        return self._check(self._client.post(
-            f"/api/agent/approvals/{approval_id}/execution",
-            json={"ok": ok, "result": result, "error": error,
-                  "outcome_unknown": outcome_unknown, "order_id": order_id}))
 
     def agent_checkin(self, status: str, note: str = "",
                       account_equity: float | None = None,
@@ -281,12 +249,3 @@ class PlatformClient:
         # broker gives no id, which is what the platform dedupes on.
         return self._check(self._client.post("/api/agent/closed-trades",
                                              json={"trades": trades}))
-
-    def renew_warrants(self, positions: list[dict]) -> dict:
-        # Warrants expire in 24h so a stolen one dies quickly; the edge
-        # re-asks on its ordinary sync cadence and the platform re-signs what
-        # it still recognizes. This is also the channel that will later carry
-        # recomputed trailing-stop levels, which is why it posts positions
-        # rather than just ids.
-        return self._check(self._client.post("/api/agent/warrants",
-                                             json={"positions": positions}))

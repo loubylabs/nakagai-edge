@@ -101,27 +101,25 @@ def test_live_chat_skill_teaches_the_same_room_aware_protocol(wheel):
     assert "send_message(text, room_id, idempotency_key, reply_to_seq=0)" in body
 
 
-def test_published_guidance_rejects_retired_order_authority():
-    """A stale instruction could give the resident agent money-moving scope."""
-    docs = [(REPO / "README.md").read_text()]
-    forbidden = (
-        "market_args",
-        "raw model-authored order",
-        "raw model order",
-        "agent chooses quantity",
-        "agent chooses price",
-        "agent sets quantity",
-        "agent sets price",
-    )
-    lowered = "\n".join(docs).lower()
-    assert not any(term in lowered for term in forbidden)
+def test_no_skill_sends_an_agent_to_a_retired_order_tool(wheel):
+    """A skill is an instruction. One naming a tool that is gone has an agent
+    tell its owner that an order, or a stop, is being handled."""
+    retired = re.compile(r"propose_order|place_order|cancel_order|get_approval|"
+                         r"get_open_risk|approval_id|\bbrake\b|warrant|--force", re.I)
+    for name in wheel.namelist():
+        if name.endswith("SKILL.md"):
+            assert not retired.search(wheel.read(name).decode()), name
 
 
-def test_readme_states_the_strict_entry_and_market_exit_contract():
+def test_the_wheel_carries_no_order_module(wheel):
+    gone = {"approvals", "warrant", "signing", "edge/executor", "edge/brake",
+            "edge/supervision", "edge/proposals", "edge/remote"}
+    assert not {f"nakagai_edge/{m}.py" for m in gone} & set(wheel.namelist())
+
+
+def test_readme_states_the_read_only_contract():
     readme = " ".join((REPO / "README.md").read_text().split())
 
-    assert "The executor creates limit entries only" in readme
-    assert "positive whole-share count" in readme
-    assert "both the limit and protective stop must be positive" in readme
-    assert "Market orders carrying either priced field are refused" in readme
-    assert "reduce-only warrant exits" in readme
+    assert "no code that places, changes or cancels an order" in readme
+    assert "**What this trusts.** The name your broker gives a tool" in readme
+    assert "the edge watches no stop" in readme

@@ -11,7 +11,6 @@ from nakagai_edge.edge import skills
 pytest.importorskip("mcp")
 
 from nakagai_edge.edge.audit import EdgeAudit  # noqa: E402
-from nakagai_edge.edge.brake import Brake  # noqa: E402
 from nakagai_edge.edge.client import PlatformClient  # noqa: E402
 from nakagai_edge.edge.runtime import build_hub, create_edge_mcp  # noqa: E402
 from nakagai_edge.edge.state import EdgeState  # noqa: E402
@@ -48,10 +47,9 @@ def edge_mcp(tmp_path):
     client = PlatformClient(
         "https://api.test", "t",
         transport=httpx.MockTransport(lambda r: httpx.Response(500)))
-    hub = build_hub(state, client)
+    hub = build_hub(state)
     audit = EdgeAudit(state)
-    return create_edge_mcp(state, hub, client, audit, _Reporter(),
-                           Brake(state, hub, client, audit))
+    return create_edge_mcp(state, hub, client, audit, _Reporter())
 
 
 def test_list_skills_returns_the_canonical_six():
@@ -68,7 +66,7 @@ def test_list_skills_returns_the_canonical_six():
 def test_read_skill_returns_the_body():
     body = skills.read_skill("daily-brief")
     assert body.startswith("---")
-    assert "pending approvals" in body.lower()
+    assert "open orders" in body.lower()
 
 
 def test_read_skill_raises_for_unknown():
